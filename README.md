@@ -1,0 +1,59 @@
+# UanOps CE
+
+Keep all your local Node.js projects running and patched, from one desktop app.
+
+![The dashboard, with invented projects](docs/images/dashboard.png)
+
+UanOps CE is the free Community Edition of UanOps. It starts and stops your dev servers, finds outdated and vulnerable packages, and installs updates in the project's own folder. It runs the project's checks before and after, tells you what an update broke, and can put everything back. You decide what gets committed.
+
+**This is an early version, and there is no public download yet.** Use it on projects that are in Git.
+
+## What it does
+
+- **Run:** start, stop and restart projects, with their output, crashes and errors from the browser in one place.
+- **Update:** one project or many. Types, tests, build and the site's own pages are checked before and after. Undo restores the files as they were.
+- **Security:** known vulnerabilities in all your projects, what fixes them, and what holds a fix back. [CVE Lite](https://github.com/OWASP/cve-lite-cli) and [Safe Chain](https://github.com/AikidoSec/safe-chain) can be added, and [Gitleaks](https://github.com/gitleaks/gitleaks) can look for passwords and keys before a push.
+- **Git:** choose files, commit, push, and open pull requests.
+- **Housekeeping:** see what takes up space and remove what can be made again.
+- **Command line and assistants:** most of it also works as a command, and an assistant such as Claude Code can look at your projects.
+
+![Updates of one project, with invented packages](docs/images/updates.png)
+
+## Where it works
+
+| | |
+|---|---|
+| Windows 11 | Projects in WSL are tested most. Projects in Windows folders work too |
+| Linux | Ubuntu 24.04 or as new. Other distributions are not tried yet |
+| Mac | Not yet |
+| Package managers | npm is tested most. pnpm, Yarn and Bun work too |
+
+Rust and Python projects are planned.
+
+## Start
+
+1. [Install UanOps](docs/manual/install.md). It is one program, without an installer or account.
+2. [Add your first project](docs/manual/start.md).
+
+The [manual](docs/manual/README.md) is also inside the app: press **F1**.
+
+## Good to know
+
+- **It runs code of your projects,** as you do when you type `npm run dev`. Only add projects you trust. UanOps asks first when a folder brings along its own packages or Git programs.
+- **It works on your computer.** There is no account and no usage data. To look for updates and vulnerabilities, it sends the names and versions of your packages to the npm registry. [Everything it connects to](docs/manual/install.md#what-it-connects-to).
+- **It does not commit, push or deploy by itself.**
+- **The Windows program is not signed yet,** so Windows may warn you when you first open it.
+
+## Problems and ideas
+
+Open an issue. Say which version you have (`uanops version`, or **Settings**) and remove passwords and tokens from what you paste. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
+We cannot take code from others yet, because the terms for that are not settled. Reports and ideas are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+To build it yourself, see [docs/building.md](docs/building.md).
+
+## Licence
+
+Copyright (C) 2026 Uan Software
+
+UanOps is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3, as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but without any warranty; without even the implied warranty of merchantability or fitness for a particular purpose. The full text is in [LICENSE](LICENSE).

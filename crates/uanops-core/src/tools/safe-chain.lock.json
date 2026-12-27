@@ -1,0 +1,40 @@
+{
+  "name": "uanops-tool",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "uanops-tool",
+      "dependencies": {
+        "@aikidosec/safe-chain": "1.5.32"
+      }
+    },
+    "node_modules/@aikidosec/safe-chain": {
+      "version": "1.5.32",
+      "resolved": "https://registry.npmjs.org/@aikidosec/safe-chain/-/safe-chain-1.5.32.tgz",
+      "integrity": "sha512-OaXLIaQc/YYL+XCNVmvhHqfhH3Tisxv+Of7mtLOvP/nCEJTP7m/YeoxtRXXomfoHbR+7UYU6+UuPL5XHdd9x4g==",
+      "hasShrinkwrap": true,
+      "bin": {
+        "aikido-bun": "bin/aikido-bun.js",
+        "aikido-bunx": "bin/aikido-bunx.js",
+        "aikido-npm": "bin/aikido-npm.js",
+        "aikido-npx": "bin/aikido-npx.js",
+        "aikido-pdm": "bin/aikido-pdm.js",
+        "aikido-pip": "bin/aikido-pip.js",
+        "aikido-pip3": "bin/aikido-pip3.js",
+        "aikido-pipx": "bin/aikido-pipx.js",
+        "aikido-pnpm": "bin/aikido-pnpm.js",
+        "aikido-pnpx": "bin/aikido-pnpx.js",
+        "aikido-poetry": "bin/aikido-poetry.js",
+        "aikido-python": "bin/aikido-python.js",
+        "aikido-python3": "bin/aikido-python3.js",
+        "aikido-rush": "bin/aikido-rush.js",
+        "aikido-rushx": "bin/aikido-rushx.js",
+        "aikido-uv": "bin/aikido-uv.js",
+        "aikido-uvx": "bin/aikido-uvx.js",
+        "aikido-yarn": "bin/aikido-yarn.js",
+        "safe-chain": "bin/safe-chain.js"
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+# musl: the agent put into WSL distros is static, so it runs in any of them.
+targets = ["wasm32-unknown-unknown", "x86_64-unknown-linux-musl"]

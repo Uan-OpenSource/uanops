@@ -1,0 +1,39 @@
+# When something goes wrong
+
+## A project does not start
+
+Open its **Logs** tab and read the last lines.
+
+- **Port in use**: another program has the port. Stop that one, or change the port in the project's **Settings**.
+- **Command not found**: its packages may not be installed. Press **Reinstall** on **Patches**, or run the install command in a terminal.
+- **Node.js or pnpm is missing**: UanOps says so and where to get it. It has to be installed where the project lives, so inside WSL for a project there.
+
+## Clear old build files
+
+On the project's **Overview**, **Clear** removes the Next.js build cache and **Delete** removes a dev lock file that was left behind. The next start is slower once.
+
+## A scan is incomplete
+
+UanOps shows which part failed. Usually the network was the reason. Scan again. Until it works, that project is not shown as clean.
+
+## An update was interrupted
+
+If UanOps was closed during an update, it notices the next time. **Put it back** restores the versions that were there.
+
+## A project cannot be reached
+
+Its folder was moved, or its WSL distro does not run. If the folder moved, remove the project and add it again from its new place. Otherwise start the distro and press **Refresh**.
+
+## WSL does not answer
+
+A line at the top says so when WSL needs more than 10 seconds. After Windows has started, wait a little: WSL starts too.
+
+If the line stays, Windows' WSL service hangs. Docker Desktop can cause that while it starts or stops.
+
+1. Quit Docker Desktop, if you use it.
+2. Run `wsl -l -q` in PowerShell. If it lists your distros, WSL works again, and UanOps goes on by itself.
+3. If it does not, restart Windows. That ends everything that runs in WSL, so save your work there first.
+
+## Report a problem
+
+Say what you did, what happened, and what [Logs](logs.md) shows. Remove passwords and tokens before you share anything. The version is at the end of **Settings**.

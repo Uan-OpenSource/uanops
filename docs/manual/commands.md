@@ -1,0 +1,48 @@
+# Command line
+
+Everything important also works as a command. `uanops help` shows the full list.
+
+On Windows, a terminal does not wait for UanOps, so its prompt can come back before the answer. In PowerShell, add `| more` to have it wait:
+
+```
+.\uanops.exe projects list | more
+```
+
+```
+uanops projects list --status
+uanops projects start <project>
+uanops projects logs <project>
+uanops projects browser <project>
+```
+
+## Updates and security
+
+```
+uanops patches scan
+uanops tools run cve-lite <project>
+uanops patches apply <project>
+uanops patches commit <project>
+uanops patches undo <project>
+uanops patches overrides <project>
+uanops patches lint <project>
+uanops tools run gitleaks <project>
+uanops tools log cve-lite <project>
+uanops tools updates
+uanops tools update cve-lite
+uanops tools database update
+uanops tools report <project> html > report.html
+```
+
+`patches commit-all` commits every finished update, and `patches overrides` fixes the overrides that can be fixed without you choosing something. `patches lint` sets up Biome where the lint script cannot run. They only show what they would do until you add `--yes`. `tools run gitleaks` looks for secrets in the commits that are not pushed yet, and with `--all` in every commit. `tools database` says how old CVE Lite's own database is; add `--host wsl:<distro>` for projects in WSL. `tools report` also writes `sarif`, `cyclonedx` and `spdx`.
+
+`projects set <project> hold <package>` leaves a package out of updates, and `release` instead of `hold` takes it back in.
+
+## For scripts
+
+Many commands take `--json`. A command ends with 0 when it worked, 1 when it failed and 2 when it was typed wrong.
+
+`uanops tidy` lists what can be removed to free space. See [Housekeeping](housekeeping.md).
+
+An assistant is better off with `uanops mcp`. See [Assistants](assistants.md).
+
+`<project>` is the project's id. `uanops projects list` shows them.

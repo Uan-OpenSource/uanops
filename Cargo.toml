@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/uanops-core", "crates/uanops-app"]
+
+[workspace.package]
+version = "0.1.24"
+edition = "2024"
+authors = ["Uan Software"]
+license = "AGPL-3.0-only"
+# Not for crates.io.
+publish = false
+
+[profile.release]
+# Names of functions would make the download a good deal larger.
+strip = true
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"

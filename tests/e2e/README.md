@@ -1,0 +1,55 @@
+# End-to-end tests
+
+How this fits with the other tests: [docs/testing.md](../../docs/testing.md).
+
+They click through the real UanOps window with invented projects, and check the result outside it too: files, Git, ports and processes.
+
+```bash
+python3 tests/e2e/run.py               # builds UanOps, then every journey, side by side
+python3 tests/e2e/run.py git crash     # only these
+python3 tests/e2e/run.py --times 3     # each three times, as before a release
+python3 tests/e2e/run.py --windows     # the Windows program with projects in WSL; windows open on your desktop
+```
+
+Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures and logs are in `out/e2e/<journey>/`.
+
+| Journey | What |
+|---|---|
+| `first-start` | Empty app, a folder of projects, the questions about packages and Git settings of others |
+| `run` | Start, visit, output, restart, stop, a server that ignores the stop, a port in use |
+| `crash` | A server dies by itself: the reason, dashboard, notifications, starting it again |
+| `reopen` | Servers go on when the window is closed or killed, and are recognised |
+| `update` | Scan, choose, checks before and after, trying it, a commit with only the files of the update |
+| `broken-update` | What an update broke, undo byte for byte, an install that fails |
+| `own-edits` | Edits before, during and after an update, cancelling it |
+| `interrupted` | UanOps is killed during an install: what goes on running, putting it back, edits made since |
+| `git` | Choosing files, own message, a hook that refuses, no branch, push, a refused push, a secret that holds a push back |
+| `housekeeping` | Only what was ticked and confirmed goes, never through a link, from what runs, or something of the person's |
+| `dashboard` | Every number, line and button leads to the projects it names, and to no other |
+| `secrets` | What `.env` files hold stays out of copied text, the activity log and what an assistant is told |
+| `tools` | CVE Lite's database: download, use, a failed update, removing. A report, options that are typed, and port ranges for new projects |
+| `wsl` | Only with `--windows`: an older helper in WSL, a damaged one, and a WSL that does not answer |
+| `screens`, `screens-light` | Every page and tab at three window widths, in both themes: nothing cut off or squeezed away |
+
+## How it works
+
+- `ui.py` starts the debug build with Rune's test socket (`--inspect-socket`) on a virtual screen. Release builds do not have that socket.
+- Every journey has a folder of its own with its own home folder, data, projects, screen and ports. It never sees your projects, settings or Git identity, and npm and the release check are pointed at an address where nothing answers.
+- Journeys with updates use `registry.py`, a small npm registry on this computer with invented packages. It can hold back a file, so that something can happen in the middle of an install. `UANOPS_REGISTRY_URL` points UanOps' own lookups at it.
+- Every journey also fails when something panics, a process or port is left, or Rune reports something laid out past its edge or a list without any height.
+
+## On Windows
+
+`--windows` is run inside WSL, needs no `Xvfb`, and builds with `tools/build-windows.sh --debug`.
+
+- The program and its data are in a new folder among Windows' temporary files. Each journey has a copy with a name of its own, so ending it can never end the UanOps you use.
+- `pipe.ps1` hands the commands on to the window: from WSL a Windows pipe cannot be opened.
+- The helper in WSL gets the home folder of the journey (`UANOPS_WSL_HOME`, which only debug builds look at). It never meets your helper, servers or project list.
+- Projects in Windows folders are not covered, and neither is WSL starting from cold: that would end everything you run in it.
+
+## Writing one
+
+- Add a function to `journeys.py` and to `ALL`, or to `WINDOWS` if only that has it. `r.distro` is set on Windows. `r` is the run (`r.project`, `r.check`, `r.until`), `a` the window (`a.tap`, `a.type`, `a.see`, `a.picture`).
+- Wait for a result with `until` or `see`, never for a time.
+- What the window says is no proof: look at the file, the commit or the port as well.
+- A test that fails now and then is a failure until its cause is known. The first one was a bug in UanOps.

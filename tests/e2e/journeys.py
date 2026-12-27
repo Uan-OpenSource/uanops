@@ -1,0 +1,1218 @@
+"""What a person does with UanOps. Each journey checks the result outside the window too: files, Git, ports, processes."""
+import hashlib, json, os, shutil, signal, subprocess, time
+
+from ui import free_port, web
+
+
+def contents(folder):
+    return {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob('*')) if p.is_file()}
+
+
+def pid_of(said):
+    return said and int(said.split()[-1])
+
+
+def first_start(r):
+    """An empty UanOps, a folder of projects, and one that should not be trusted."""
+    plain, _ = r.project('tidepool')
+    r.project('Café du port')
+    mark = r.folder / 'it-ran'
+    # These leave a mark as soon as anything of theirs runs.
+    theirs, _ = r.project('driftwood', commit=False)
+    tools = theirs / 'node_modules/.bin'
+    tools.mkdir(parents=True)
+    for tool in ('tsc', 'eslint', 'biome', 'next', 'npm', 'node', 'git'):
+        (tools / tool).write_text(f'#!/bin/sh\necho {tool} >> "{mark}"\n')
+        (tools / tool).chmod(0o755)
+    odd, _ = r.project('undertow')
+    (odd / '.gitattributes').write_text('* filter=sneaky\n')
+    r.git(odd, 'config', 'filter.sneaky.clean', f'sh -c "echo filter >> {mark}; cat"')
+    (odd / 'server.js').write_text((odd / 'server.js').read_text() + '// changed\n')
+    broken = r.work / 'broken'
+    broken.mkdir()
+    (broken / 'package.json').write_text('{ "name": ')
+    before = contents(r.work)
+
+    a = r.open()
+    a.see('Add your projects')
+    if r.distro:
+        a.tap(f'at-{r.distro}')
+    a.see('Node.js')
+    r.until('finds Node.js and Git', lambda: a.has('program-Git') and not a.shows('Not installed') and not a.shows('Looking for'))
+    a.picture('empty')
+    a.tap('path')
+    a.type(str(r.work))
+    a.tap('find-projects')
+    a.see('4 projects found')
+    a.see('broken')
+    a.picture('found')
+    ticks = {}
+    for n in range(4):
+        label, on = a.ticked(f'project-{n}')
+        ticks[label] = on
+    r.check('only projects that bring nothing along are ticked', sorted(k for k, on in ticks.items() if on) == ['Add cafe-du-port', 'Add tidepool'] or
+            sorted(k for k, on in ticks.items() if on) == ['Add caf-du-port', 'Add tidepool'], ticks)
+    a.tap('save-all')
+    r.until('both are in the list', lambda: len(r.registry()) == 2)
+    r.check('and only those', {p['path'] for p in r.registry()} == {str(plain), str(r.work / 'Café du port')}, r.registry())
+    a.see('tidepool')
+    a.picture('added')
+
+    def look_at(folder):
+        a.tap('nav-1')
+        a.tap('add-project')
+        if r.distro:
+            a.tap(f'at-{r.distro}')
+        a.tap('path')
+        a.type(str(folder))
+        a.tap('find-projects')
+        r.until('reads the folder', lambda: a.has('save'))
+
+    for folder, question, refusal, tick in ((theirs, 'already has its packages', 'Say first that you installed', 'trust-packages'), (odd, 'starts programs of its own', 'Say that you trust', 'trust-folder')):
+        look_at(folder)
+        a.see(question)
+        a.tap('save')
+        a.see(refusal)
+        a.picture(f'asks-{folder.name}')
+        r.check(f'{folder.name} is not added without an answer', len(r.registry()) == 2)
+        a.tap('cancel')
+    r.check('nothing of the untrusted projects ran', not mark.exists(), mark.exists() and mark.read_text())
+    r.check('looking and adding changed no file', contents(r.work) == before)
+
+    look_at(theirs)
+    a.tap('trust-packages')
+    a.tap('save')
+    r.until('it is added after the answer', lambda: str(theirs) in {p['path'] for p in r.registry()})
+
+
+def run(r):
+    """Start, visit, output, restart, stop; a server that will not stop; a port in use."""
+    slow = r.slow_git()
+    d, port = r.project('tidepool')
+    r.add(d, port)
+    stubborn, port2 = r.project('barnacle')
+    (stubborn / 'stubborn').touch()
+    r.add(stubborn, port2)
+    a = r.open()
+    a.find('tidepool')
+    a.see(f'Stopped, uses port {port}')
+    # Its text changes while UanOps looks. That once pushed it to the next line and back.
+    # Git waits until that text was seen: the answer to a press can take longer than a whole look.
+    places = set()
+    for width in (900, 960, 1000, 1040, 1080, 1120, 1200, 1440):
+        a.do('window.resize', width=width, height=860)
+        for tab in (0, 2, 3):
+            a.tap(f'tab-{tab}')
+            slow.touch()
+            a.tap('refresh')
+            r.until('looks again', lambda: a.shows('Checking'), 5)
+            places.add((width, a.still('refresh')))
+            slow.unlink()
+            r.until('is done looking', lambda: a.shows('Refresh'), 10)
+            places.add((width, a.still('refresh')))
+            if tab == 3 and width in (900, 1040):
+                a.picture(f'wide-{width}')
+    r.check('Refresh stays where it is, on every tab', len(places) == 8, sorted(places))
+    # All buttons keep their place, whatever the project is doing and on every tab. What cannot be used is grey.
+    top = ('start', 'stop', 'restart', 'production', 'run-cve-lite', 'scan-one', 'refresh', 'in-browser', 'in-editor')
+    usable = lambda: {k for k in top[:4] if a.can(k)}
+    def where(wide):
+        e = {e['key']: tuple(map(round, e['rect'].values() if isinstance(e['rect'], dict) else e['rect'])) for e in a.all() if e.get('key') in top}
+        seen.setdefault(wide, set()).add(tuple(e.get(k) for k in top))
+    seen = {}
+    # In a small window they go on to the next line, and what is below in the sidebar stays in view.
+    for size in ((760, 560), (640, 480)):
+        a.do('window.resize', width=size[0], height=size[1])
+        for tab in (0, 2, 4):
+            a.tap(f'tab-{tab}')
+            a.still('refresh')
+            where(size[0])
+        out = {}
+        for e in a.all():
+            if e.get('key') in (*top, 'in-terminal', 'in-files', 'tab-0', 'tab-1', 'tab-2', 'tab-3', 'tab-6', 'tab-4', 'nav-8', 'nav-9', 'tooltips', 'theme'):
+                x, y, w, h = e['rect'].values() if isinstance(e['rect'], dict) else e['rect']
+                out[e['key']] = x >= 0 and y >= 0 and x + w <= size[0] and y + h <= size[1]
+        r.check(f'every button of a project is in view at {size[0]} by {size[1]}', len(out) == len(top) + 12 and all(out.values()), {k: v for k, v in out.items() if not v} or len(out))
+        a.picture(f'small-{size[0]}')
+    r.check('stopped, only Start can be used', usable() == {'start'}, usable())
+    for width in (900, 1440, 1200):
+        a.do('window.resize', width=width, height=860)
+        for tab in (0, 1, 2, 3, 6, 4):
+            a.tap(f'tab-{tab}')
+            a.still('refresh')
+            where(width)
+    a.tap('tab-0')
+    a.tap('start')
+    until = time.monotonic() + 30
+    while not a.shows(f'Running on port {port}') and time.monotonic() < until:
+        where(1200)
+    r.check('running, only Stop and Restart can', usable() == {'stop', 'restart'}, usable())
+    a.tap('stop')
+    while not a.shows(f'Stopped, uses port {port}') and time.monotonic() < until:
+        where(1200)
+    where(1200)
+    r.check('no button moves, on any tab and whatever the project does', all(len(v) == 1 and None not in next(iter(v)) for v in seen.values()), seen)
+    a.tap('start')
+    first = r.until('the server answers', lambda: web(port))
+    a.see(f'Running on port {port}')
+    a.picture('running')
+    a.tap('tab-1')
+    a.see(f'ready on {port}')
+    web(port, '/a-visit')
+    a.see('GET /a-visit')
+    a.picture('output')
+    a.tap('restart')
+    r.until('restart gives a new server', lambda: web(port) not in (None, first))
+    r.until('the old one is gone', lambda: not os.path.exists(f'/proc/{pid_of(first)}'))
+    a.see(f'Running on port {port}')
+    a.tap('stop')
+    r.until('stop ends it', lambda: web(port) is None)
+    a.see(f'Stopped, uses port {port}')
+
+    a.find('barnacle')
+    a.tap('start')
+    said = r.until('the stubborn server answers', lambda: web(port2))
+    a.see(f'Running on port {port2}')
+    a.tap('stop')
+    r.until('it ends although it ignores the request', lambda: not os.path.exists(f'/proc/{pid_of(said)}'))
+    a.see(f'Stopped, uses port {port2}')
+    r.check('it was asked first', 'ignoring SIGTERM' in (r.kept / 'logs/barnacle.log').read_text())
+
+    import socket
+    with socket.create_server(('127.0.0.1', port)):
+        a.find('tidepool')
+        a.tap('refresh')
+        a.see(f'Port {port} is in use, but UanOps did not start it')
+        r.check('no start button while the port is in use', a.has('start') and not a.can('start') and not a.can('stop'))
+        a.picture('port-in-use')
+    a.tap('refresh')
+    a.see(f'Stopped, uses port {port}')
+    # Taken between the last look and the press.
+    with socket.create_server(('127.0.0.1', port)):
+        a.tap('start')
+        a.see(f'port {port} is already in use')
+        a.picture('port-taken')
+
+
+def crash(r):
+    """The server dies by itself, first with a reason, then without."""
+    d, port = r.project('tidepool')
+    r.add(d, port)
+    a = r.open()
+    a.find('tidepool')
+    a.tap('start')
+    r.until('the server answers', lambda: web(port))
+    a.see(f'Running on port {port}')
+    web(port, '/crash')
+    a.see('Ended by itself with code 3')
+    a.picture('crashed')
+    a.tap('tab-1')
+    a.see('the tide went out')
+    a.picture('reason')
+    a.tap('nav-0')
+    a.see('Crashed')
+    a.picture('dashboard')
+    a.tap('nav-8')
+    r.until('the notifications tell of it', lambda: a.shows('tidepool') and a.shows('code 3'))
+    a.picture('notifications')
+    a.find('tidepool')
+    a.tap('start')
+    said = r.until('it starts again', lambda: web(port))
+    a.see(f'Running on port {port}')
+    os.kill(pid_of(said), signal.SIGKILL)
+    a.see('Ended by itself')
+    r.check('it is not started again unasked', web(port) is None)
+
+
+def reopen(r):
+    """Servers outlive the window, whether it is closed or killed."""
+    d, port = r.project('tidepool')
+    r.add(d, port)
+    a = r.open()
+    a.find('tidepool')
+    a.tap('start')
+    said = r.until('the server answers', lambda: web(port))
+    a.see(f'Running on port {port}')
+    a.close()
+    r.check('the server goes on after closing', web(port) == said)
+    web(port, '/while-closed')
+
+    a = r.open()
+    a.find('tidepool')
+    a.see(f'Running on port {port}')
+    a.tap('tab-1')
+    a.see('GET /while-closed')
+    a.picture('reopened')
+    a.kill()
+    r.check('the server goes on after UanOps is killed', web(port) == said)
+
+    a = r.open()
+    a.find('tidepool')
+    a.see(f'Running on port {port}')
+    a.tap('stop')
+    r.until('a later window can stop it', lambda: web(port) is None)
+    a.see(f'Stopped, uses port {port}')
+    a.tap('start')
+    r.until('and start it', lambda: web(port))
+    a.see(f'Running on port {port}')
+    a.close()
+    web(port, '/crash')
+    r.until('it crashes while UanOps is closed', lambda: web(port) is None)
+    a = r.open()
+    a.find('tidepool')
+    a.see('Ended by itself')
+    a.picture('crashed-while-closed')
+
+
+FAKE_GITLEAKS = r"""#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit; }
+n=0; out=
+for c in $(git log --format=%H HEAD --not --remotes=origin); do
+  n=$((n+1)); git show "$c" | grep -q '^+.*hunter' && out="$out,{\"RuleID\":\"generic-password\",\"File\":\"key.txt\",\"StartLine\":1,\"Commit\":\"$c\",\"Fingerprint\":\"$c\"}"
+done
+echo "1:00AM INF $n commits scanned." >&2
+echo "[${out#,}]"
+[ -z "$out" ] || exit 7
+"""
+
+
+def leaks(r, a, d, at):
+    """A secret in a commit holds the push until it is let through on purpose."""
+    tool = r.kept / 'tools/gitleaks'
+    (tool / '8.30.1').mkdir(parents=True)
+    (tool / '8.30.1/gitleaks').write_text(FAKE_GITLEAKS)
+    (tool / '8.30.1/gitleaks').chmod(0o755)
+    (tool / 'current').write_text('8.30.1')
+    a.tap('nav-7')
+    a.tap('gitleaks')
+    r.until('Gitleaks is on', lambda: a.ticked('gitleaks')[1])
+    (d / 'key.txt').write_text('hunter2-is-the-password\n')
+    r.git(d, 'add', '-A')
+    r.git(d, 'commit', '-qm', 'Key')
+    a.find('tidepool')
+    a.tap('tab-2')
+    a.tap('refresh')
+    a.see('1 commit to push')
+    before = at()
+    a.tap('push')
+    a.see('Gitleaks found 1 possible secret')
+    a.see('key.txt:1')
+    a.picture('leaks')
+    r.check('nothing is pushed', at() == before)
+    r.check('the secret itself is not shown', not any('hunter2' in str(e) for e in a.all()))
+    a.tap('leaks-push')
+    a.see('Really push them?')
+    r.check('it asks once more', at() == before)
+    a.tap('leaks-push')
+    r.until('what was let through is pushed', lambda: at() == r.git(d, 'rev-parse', 'HEAD'))
+    r.until('the finds are gone', lambda: not a.has('leaks-push'))
+    r.check('the activity does not name it', 'hunter2' not in ''.join(f.read_text(errors='replace') for f in r.data.rglob('*') if f.is_file() and f.suffix in ('.json', '.jsonl', '.log')))
+
+
+def git(r):
+    """Choose files, own message, a hook that refuses, no branch, push and a push that is refused."""
+    d, port = r.project('tidepool')
+    (d / 'old.txt').write_text('old\n')
+    r.git(d, 'add', '-A')
+    r.git(d, 'commit', '-qm', 'Second')
+    remote = r.folder / 'remote.git'
+    r.sh('git', 'init', '-q', '--bare', remote)
+    r.git(d, 'remote', 'add', 'origin', remote)
+    r.git(d, 'push', '-qu', 'origin', 'main')
+    (d / 'server.js').write_text((d / 'server.js').read_text() + '// tide\n')
+    (d / 'notes é.txt').write_text('one\n')
+    (d / 'old.txt').unlink()
+    head = lambda: r.git(d, 'rev-parse', 'HEAD')
+    files = lambda: sorted(r.git(d, '-c', 'core.quotePath=false', 'show', '--name-only', '--format=', 'HEAD').split('\n'))
+    dirty = lambda: r.git(d, '-c', 'core.quotePath=false', 'status', '--porcelain')
+    r.add(d, port)
+
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-2')
+    a.see('Commit 3 files')
+    names = {a.ticked(f'file-tick-{n}')[0]: f'file-tick-{n}' for n in range(3)}
+    r.check('lists the three files', sorted(names) == ['Commit notes é.txt', 'Commit old.txt', 'Commit server.js'], names)
+    a.tap(names['Commit notes é.txt'])
+    a.see('Commit 2 files')
+    a.picture('chosen')
+    before = head()
+    a.tap('commit')
+    r.until('makes the commit', lambda: head() != before)
+    r.check('with the message it proposed', r.git(d, 'show', '-s', '--format=%s') == 'Update old.txt and server.js')
+    r.check('with only the ticked files', files() == ['old.txt', 'server.js'], files())
+    r.check('and leaves the other', dirty() == '?? "notes é.txt"', dirty())
+    r.until('the other stays unticked', lambda: a.has('file-tick-0') and not a.has('file-tick-1') and not a.ticked('file-tick-0')[1])
+
+    # A hook that refuses.
+    hook = d / '.git/hooks/pre-commit'
+    hook.write_text('#!/bin/sh\necho "No commits at high tide" >&2\nexit 1\n')
+    hook.chmod(0o755)
+    before = head()
+    a.tap('file-tick-0')
+    a.tap('message')
+    a.type('Notes on the tide')
+    a.tap('commit')
+    a.see('No commits at high tide')
+    a.picture('hook')
+    r.check('a hook that refuses is obeyed', head() == before and (d / 'notes é.txt').read_text() == 'one\n')
+    r.check('my message is still there', any(e.get('key') == 'message' and 'Notes on the tide' in str(e) for e in a.all()))
+    hook.unlink()
+    a.tap('commit')
+    r.until('it goes through once the hook allows it', lambda: head() != before)
+    r.check('with my message', r.git(d, 'show', '-s', '--format=%s') == 'Notes on the tide')
+    a.see('Everything is committed')
+
+    # No branch.
+    r.git(d, 'checkout', '-q', '--detach')
+    (d / 'server.js').write_text((d / 'server.js').read_text() + '// ebb\n')
+    before = head()
+    a.tap('refresh')
+    a.see('Commit 1 file')
+    a.tap('commit')
+    a.see('no branch is checked out')
+    a.picture('no-branch')
+    r.check('no commit is made that a switch would lose', head() == before)
+    r.git(d, 'checkout', '-q', 'main')
+    r.git(d, 'checkout', '-q', '--', '.')
+
+    # Push.
+    a.tap('refresh')
+    a.see('2 commits to push')
+    a.tap('push')
+    at = lambda: r.git(remote, 'rev-parse', 'main')
+    r.until('the remote has the commits', lambda: at() == head())
+    a.see('Nothing to push')
+
+    # Gitleaks holds a push back. One that takes "hunter" for a secret stands in for it, so nothing is downloaded.
+    leaks(r, a, d, at)
+
+    other = r.folder / 'other'
+    r.sh('git', 'clone', '-q', remote, other)
+    (other / 'theirs.txt').write_text('theirs\n')
+    r.git(other, 'add', '-A')
+    r.git(other, 'commit', '-qm', 'Theirs')
+    r.git(other, 'push', '-q')
+    theirs = at()
+    (d / 'mine.txt').write_text('mine\n')
+    r.git(d, 'add', '-A')
+    r.git(d, 'commit', '-qm', 'Mine')
+    a.tap('refresh')
+    a.see('1 commit to push')
+    a.tap('push')
+    r.until('says that the push was refused', lambda: a.has('cp-notice'))
+    a.picture('push-refused')
+    r.check("a push never replaces someone's work", at() == theirs)
+
+
+def all_of(d):
+    """Every file of a project, except what Git and npm keep for themselves."""
+    return {k: v for k, v in contents(d).items() if not k.startswith('.git/') and k != 'node_modules/.package-lock.json'}
+
+
+def installed(d, package):
+    f = d / 'node_modules' / package / 'package.json'
+    return f.exists() and json.loads(f.read_text())['version']
+
+
+def packages(a, name):
+    """Opens the Packages tab, and scans."""
+    a.find(name)
+    a.tap('tab-3')
+    a.tap('scan-one')
+    a.run.until('the scan finds both packages', lambda: a.has('tick-gull') and a.has('tick-kelp'), 60)
+
+
+def choose(a, *wanted):
+    for p in ('gull', 'kelp'):
+        if a.ticked(f'tick-{p}')[1] != (p in wanted):
+            a.tap(f'tick-{p}')
+    a.run.until(f'{" and ".join(wanted)} can be updated', lambda: a.has('update') and all(a.ticked(f'tick-{p}')[1] == (p in wanted) for p in ('gull', 'kelp')))
+
+
+def ran(r, name):
+    f = r.folder / f'{name}.ran'
+    return f.read_text().split() if f.exists() else []
+
+
+def update(r):
+    """Scan, choose, install with checks before and after, try it, and commit only what belongs to the update."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    (d / 'server.js').write_text((d / 'server.js').read_text() + '// mine\n')
+    git = lambda *argv: r.git(d, *argv)
+    a = r.open()
+    packages(a, 'tidepool')
+    a.see('High')
+    r.check('only the security fix is ticked', a.ticked('tick-gull')[1] and not a.ticked('tick-kelp')[1])
+    r.check('looking changed nothing', git('status', '--porcelain') == 'M server.js' and installed(d, 'gull') == '1.0.0', git('status', '--porcelain'))
+    a.picture('found')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    a.see('Fixed')
+    a.see('Was already failing')
+    a.picture('updated')
+    r.check('the checks ran before and after', sorted(ran(r, 'tidepool')) == ['build'] * 2 + ['lint'] * 2 + ['test'] * 2, ran(r, 'tidepool'))
+    r.check('the new version is there', (installed(d, 'gull'), installed(d, 'kelp')) == ('1.0.1', '1.0.0'))
+    r.check('nothing is committed yet', git('rev-list', '--count', 'HEAD') == '1')
+    a.tap('start')
+    said = r.until('the server runs with it', lambda: web(port))
+    r.check('and uses the new version', said.startswith('gull 1.0.1'), said)
+    a.see(f'Running on port {port}')
+    a.tap('stop')
+    a.see(f'Stopped, uses port {port}')
+
+    # My own work first. The update stays out of it.
+    files = lambda: sorted(git('show', '--name-only', '--format=', 'HEAD').split('\n'))
+    a.tap('tab-2')
+    a.see('gets a commit of its own')
+    ticks = dict(a.ticked(f'file-tick-{n}') for n in range(3))
+    r.check('the files of the update are not ticked', ticks == {'Commit package.json': False, 'Commit package-lock.json': False, 'Commit server.js': True}, ticks)
+    a.picture('git')
+    a.tap('commit')
+    r.until('my work is committed', lambda: git('rev-list', '--count', 'HEAD') == '2')
+    r.check('without the files of the update', files() == ['server.js'], files())
+    a.tap('tab-3')
+    a.see('Installed, not committed')
+    r.until('it can be committed', lambda: a.has('commit-only'))
+    a.tap('commit-only')
+    r.until('the update is committed', lambda: git('rev-list', '--count', 'HEAD') == '3')
+    r.check('with its two files', files() == ['package-lock.json', 'package.json'], files())
+    r.check('and nothing is left over', git('status', '--porcelain') == '', git('status', '--porcelain'))
+    r.until('the update no longer waits', lambda: not a.shows('Installed, not committed'))
+    r.check('gull is no longer offered', not a.has('tick-gull'))
+    a.picture('committed')
+
+
+def broken_update(r):
+    """An update after which the build fails, and the way back."""
+    npm = r.npm()
+    d, port = r.shop('tidepool')
+    before = all_of(d)
+    a = r.open()
+    packages(a, 'tidepool')
+    choose(a, 'gull', 'kelp')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    a.see('Fails since this update')
+    a.see('grow is not a function')
+    r.check('only the build is blamed on it', sum(t == 'Fails since this update' for t in a.texts()) == 1 and a.shows('Was already failing'))
+    a.picture('broken')
+    r.check('both new versions are there', (installed(d, 'gull'), installed(d, 'kelp')) == ('1.0.1', '1.1.0'))
+    a.tap('undo-update')
+    a.see('Really undo?')
+    r.check('undo asks first', installed(d, 'kelp') == '1.1.0')
+    a.tap('undo-update')
+    r.until('undo ends', lambda: a.has('tick-kelp') and not a.shows('Installed, not committed'), 60)
+    now = all_of(d)
+    r.check('every file is back as it was', now == before, sorted(k for k in now.keys() | before.keys() if now.get(k) != before.get(k)))
+    r.check('and Git sees no change', r.git(d, 'status', '--porcelain') == '' and r.git(d, 'stash', 'list') == '')
+    a.picture('undone')
+
+    # The packages cannot be fetched at all.
+    r.sh('npm', 'cache', 'clean', '--force')
+    npm.broken.add('/kelp/-/kelp-1.1.0.tgz')
+    choose(a, 'kelp')
+    a.tap('update')
+    a.see('Nothing was changed', 90)
+    a.picture('not-installed')
+    r.check('a failed install leaves everything as it was', all_of(d) == before)
+    r.check('and nothing waits', not a.has('undo-update'))
+
+
+def own_edits(r):
+    """What a person writes meanwhile is never lost: before, during and after an update, when it is cancelled and when it is undone."""
+    npm = r.npm()
+    d, port = r.shop('tidepool', lint=False)
+    pkg, notes = d / 'package.json', d / 'notes.txt'
+    git = lambda *argv: r.git(d, *argv)
+    clean = pkg.read_text()
+    edit = lambda what: pkg.write_text(clean.replace('"private": true', f'"private": true,\n  "description": "{what}"'))
+    asked = lambda f: any(f in x for x in npm.asked)
+    a = r.open()
+    packages(a, 'tidepool')
+
+    # Before.
+    edit('before')
+    mine = pkg.read_text()
+    notes.write_text('before\n')
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('has changes that are not committed', 60)
+    a.picture('refused')
+    r.check('it is not updated over my edit', pkg.read_text() == mine and installed(d, 'gull') == '1.0.0')
+    pkg.write_text(clean)
+
+    # While it installs.
+    npm.asked.clear()
+    gate = npm.hold('gull', '1.0.1')
+    a.tap('update')
+    r.until('it is installing', lambda: asked('gull-1.0.1.tgz'), 60)
+    a.picture('installing')
+    edit('during')
+    notes.write_text('during\n')
+    gate.set()
+    a.see('was edited while it was being updated', 90)
+    a.see('kept as a stash')
+    a.picture('stash')
+    r.check('the update is put back', pkg.read_text() == clean and installed(d, 'gull') == '1.0.0')
+    r.check('my edit is in the stash', '"during"' in git('show', 'stash@{0}:package.json'))
+    r.check('my other file was left alone', notes.read_text() == 'during\n')
+    git('stash', 'drop', '-q')
+
+    # Cancel.
+    r.sh('npm', 'cache', 'clean', '--force')
+    npm.asked.clear()
+    gate = npm.hold('gull', '1.0.1')
+    before = all_of(d)
+    choose(a, 'gull')
+    a.tap('update')
+    r.until('it is installing again', lambda: asked('gull-1.0.1.tgz'), 60)
+    notes.write_text('cancelled\n')
+    a.tap('cancel-update')
+    a.see('Nothing was changed', 60)
+    a.picture('cancelled')
+    r.until('npm has ended', lambda: not any('npm install' in c for c in r.left().values()))
+    gate.set()
+    now = all_of(d)
+    r.check('cancelling puts the packages back and leaves my file', {k for k in now.keys() | before.keys() if now.get(k) != before.get(k)} == {'notes.txt'} and notes.read_text() == 'cancelled\n')
+
+    # While it waits.
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    updated = pkg.read_text()
+    pkg.write_text(updated.replace('"private": true', '"private": true,\n  "description": "after"'))
+    mine = pkg.read_text()
+    a.tap('undo-update')
+    a.see('Really undo?')
+    a.tap('undo-update')
+    a.see('changed since the update')
+    a.picture('changed-since')
+    r.check('undo does not take my edit away', pkg.read_text() == mine and installed(d, 'gull') == '1.0.1')
+    pkg.write_text(updated)
+    a.tap('undo-update')
+    a.see('Really undo?')
+    a.tap('undo-update')
+    r.until('without it, undo works', lambda: pkg.read_text() == clean and installed(d, 'gull') == '1.0.0', 60)
+    r.until('and is done', lambda: a.has('tick-gull') and not a.shows('Installed, not committed'))
+    r.check('my file is still there', notes.read_text() == 'cancelled\n' and git('status', '--porcelain') == '?? notes.txt')
+
+
+def interrupted(r):
+    """UanOps is killed or closed in the middle of an install. The next start says so, and puts everything back."""
+    npm = r.npm()
+    d, port = r.shop('tidepool')
+    other, other_port = r.project('barnacle')
+    r.add(other, other_port)
+    before = all_of(d)
+    asked = lambda: any('gull-1.0.1.tgz' in x for x in npm.asked)
+    a = r.open()
+    a.find('barnacle')
+    a.tap('start')
+    r.until('another project runs', lambda: web(other_port))
+    packages(a, 'tidepool')
+    gate = npm.hold('gull', '1.0.1')
+    a.tap('update')
+    r.until('it is installing', asked, 60)
+    a.kill()
+    r.check('it was in the middle of it', (d / 'package.json').read_bytes() != b'' and all_of(d) != before)
+
+    a = r.open()
+    a.see('Cut short')
+    a.picture('dashboard')
+    a.find('tidepool')
+    a.tap('tab-3')
+    a.see('The update was interrupted')
+    r.check('no other update can begin', not a.has('update'))
+    r.check('my server is not taken for a leftover', web(other_port))
+    a.picture('interrupted')
+    a.tap('undo-update')
+    r.until('it is put back', lambda: not a.shows('The update was interrupted') and a.has('tick-gull'), 60)
+    # The npm of the first window may still wait for its file.
+    gate.set()
+    r.until('no npm is left', lambda: not any('npm install' in c for c in r.left().values()), 60)
+    now = all_of(d)
+    r.check('every file is as before', now == before, sorted(k for k in now.keys() | before.keys() if now.get(k) != before.get(k)))
+    r.check('and Git sees no change', r.git(d, 'status', '--porcelain') == '' and r.git(d, 'stash', 'list') == '')
+    a.picture('put-back')
+
+    # Once more: I close the window myself, and work on package.json before I come back.
+    r.sh('npm', 'cache', 'clean', '--force')
+    npm.asked.clear()
+    npm.hold('gull', '1.0.1')
+    choose(a, 'gull')
+    a.tap('update')
+    r.until('it is installing again', asked, 60)
+    a.close()
+    pkg = d / 'package.json'
+    pkg.write_text(pkg.read_text().replace('"private": true', '"private": true,\n  "description": "mine"'))
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-3')
+    a.see('The update was interrupted')
+    a.tap('undo-update')
+    a.see('kept as a stash', 60)
+    a.picture('stash')
+    r.check('my edit is in the stash', '"mine"' in r.git(d, 'show', 'stash@{0}:package.json'))
+    r.check('and the rest is as before', all_of(d) == before)
+    npm.gates.clear()
+    r.until('it can be updated again', lambda: a.has('tick-gull'))
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    r.check('then the update works', installed(d, 'gull') == '1.0.1')
+    a.find('barnacle')
+    a.tap('stop')
+    r.until('the other project ends when I say so', lambda: web(other_port) is None)
+
+
+def fill(folder, mb=2):
+    """What a build leaves behind, large enough to be worth a line."""
+    folder.mkdir(parents=True)
+    (folder / 'big.bin').write_bytes(b'x' * (mb << 20))
+
+
+def housekeeping(r):
+    """Only what was ticked and confirmed goes. Never through a link, never from what runs, and never something of mine."""
+    def one(name):
+        d, port = r.project(name, commit=False)
+        (d / '.gitignore').write_text('.next\nnode_modules\ndist\n.env\n')
+        (d / 'package-lock.json').write_text('{}\n')
+        (d / '.env').write_text('API_KEY=not-to-be-lost\n')
+        r.git(d, 'init', '-q')
+        r.git(d, 'add', '-A')
+        r.git(d, 'commit', '-qm', 'First')
+        return d, port
+    d, port = one('tidepool')
+    fill(d / '.next')
+    fill(d / 'node_modules')
+    fill(d / 'dist')
+    r.git(d, 'branch', 'old-idea')
+    r.git(d, 'switch', '-qc', 'new-idea')
+    (d / 'idea.txt').write_text('not merged\n')
+    r.git(d, 'add', '-A')
+    r.git(d, 'commit', '-qm', 'Idea')
+    r.git(d, 'switch', '-q', 'main')
+    # A comma in a name once made one folder look like two.
+    reef, _ = one('reef')
+    about = json.loads((reef / 'package.json').read_text()) | {'workspaces': ['packages/*']}
+    (reef / 'package.json').write_text(json.dumps(about))
+    member = reef / 'packages/one, two'
+    fill(member / '.next')
+    (member / 'package.json').write_text('{"name": "one-two"}')
+    fill(reef / 'packages/one/mine')
+    fill(reef / 'two/.next')
+    r.git(reef, 'add', '-A')
+    r.git(reef, 'commit', '-qm', 'Packages')
+    # This one's build output is a link to something of mine.
+    linked, _ = one('barnacle')
+    treasure = r.work / 'treasure'
+    fill(treasure)
+    (linked / '.next').symlink_to(treasure)
+    busy, busy_port = one('cockle')
+    fill(busy / '.next')
+    late, late_port = one('driftwood')
+    fill(late / '.next')
+    for f, p in ((d, port), (reef, free_port()), (linked, free_port()), (busy, busy_port), (late, late_port)):
+        r.add(f, p, '--trust')
+    r.uanops('projects', 'start', 'cockle')
+    r.until('cockle runs', lambda: web(busy_port))
+    before = contents(r.work)
+
+    a = r.open()
+    a.tap('nav-12')
+    r.until('has looked at everything', lambda: a.shows('Looked') and a.shows('Build output'))
+    a.picture('looked')
+    def ticks():
+        found = {}
+        for e in a.all():
+            if (e.get('key') or '').startswith('tidy-tick-'):
+                label, on = a.ticked(e['key'])
+                found[label] = (e['key'], on)
+        return found
+    offered = ticks()
+    r.check('offers what can be made again, and nothing else', sorted(offered) == ['Remove .next of driftwood', 'Remove .next of tidepool', 'Remove node_modules of tidepool', 'Remove old-idea of tidepool', 'Remove packages/one, two/.next of reef'], sorted(offered))
+    r.check('nothing is ticked by itself', not any(on for _, on in offered.values()))
+    r.check('without a tick there is nothing to press', not a.has('tidy-go'))
+    r.check('one that runs says why it stays', a.shows('Stop it first'))
+    r.check('looking changed nothing', contents(r.work) == before)
+
+    for label in offered:
+        a.tap(offered[label][0])
+    a.see('5 selected')
+    a.tap('tidy-go')
+    a.see('Yes, remove 5')
+    a.picture('asks')
+    r.check('it asks once more first', contents(r.work) == before)
+    # In use after it was offered.
+    r.uanops('projects', 'start', 'driftwood')
+    r.until('driftwood runs meanwhile', lambda: web(late_port))
+    a.tap('tidy-go')
+    r.until('removes what I ticked', lambda: not any(p.exists() for p in (d / '.next', d / 'node_modules', member / '.next')), 30)
+    a.see('was not removed: Stop it first')
+    a.picture('removed')
+    r.check('not what came into use since', (late / '.next/big.bin').exists() and web(late_port))
+    gone = ('tidepool/.next/', 'tidepool/node_modules/', 'reef/packages/one, two/.next/')
+    files = lambda all: {k: v for k, v in all.items() if '/.git/' not in k and not k.startswith(gone)}
+    now = contents(r.work)
+    r.check('everything else is as it was', files(now) == files(before), sorted(k for k in files(before) if now.get(k) != before[k]))
+    r.check('also behind the link', (linked / '.next').is_symlink() and (treasure / 'big.bin').exists())
+    branches = r.git(d, 'branch', '--format=%(refname:short)').split()
+    r.check('of the branches, only the merged one is gone', branches == ['main', 'new-idea'], branches)
+    a.tap('nav-5')
+    a.see('Removed .next')
+    r.uanops('projects', 'stop', 'cockle')
+    r.uanops('projects', 'stop', 'driftwood')
+
+
+# Invented, and in every form in which programs print such things.
+SECRETS = {'DB_PASSWORD': 'correct horse/battery+staple', 'SESSION_SECRET': 'tide"pool\\secret', 'MY_PIN_CODE': 'Zq81-periwinkle-77'}
+SET_HERE = 'limpet-Set-In-UanOps-55'
+
+
+FAKE_CVE_LITE = r"""#!/bin/sh
+echo "$*" >> "$0.asked"
+if [ "$1" = advisories ]; then sleep 1; [ -e "$0.cut" ] && { echo 'Error: no space left' >&2; exit 1; }; echo db > "$4"; exit; fi
+case "$*" in *--sarif*) echo '{"runs":[]}' > a.sarif; exit 1;; esac
+echo '{"complete":true,"findings":[]}' > cve-lite-scan-1.json
+"""
+
+
+def tools(r):
+    """The options of the security tools: CVE Lite's own database, choices that are typed, and a report."""
+    npm = r.npm()
+    d, port = r.shop('tidepool')
+    del npm
+    bin = r.kept / 'tools/cve-lite/node_modules/.bin/cve-lite'
+    bin.parent.mkdir(parents=True)
+    bin.write_text(FAKE_CVE_LITE)
+    bin.chmod(0o755)
+    asked = lambda: (bin.parent / 'cve-lite.asked').read_text().splitlines() if (bin.parent / 'cve-lite.asked').exists() else []
+    base = r.kept / 'tools/cve-lite-database'
+    # In place of a real file manager.
+    shown = r.home / 'bin/xdg-open'
+    shown.parent.mkdir(exist_ok=True)
+    shown.write_text(f'#!/bin/sh\necho "$1" > "{r.home}/shown"\n')
+    shown.chmod(0o755)
+    r.env['PATH'] = f'{shown.parent}:{r.env["PATH"]}'
+    a = r.open()
+    a.tap('nav-7')
+    a.see('Not downloaded')
+    r.check('it cannot be used or removed before it is there', not a.can('base-use') and not a.can('base-remove'))
+    r.check('nothing was downloaded by itself', not base.exists())
+    wide = lambda: a.place('base-update')[::2]
+    place = wide()
+    a.tap('base-update')
+    a.see('Downloading it')
+    r.check('not twice at once', not a.can('base-update'))
+    a.see('Updated just now')
+    r.check('the button kept its place', wide() == place)
+    r.check('and is on this machine', (base / 'advisories.db').read_text() == 'db\n')
+    r.check('it is not used until it is turned on', not a.ticked('base-use')[1] and a.can('base-remove'))
+    a.tap('base-use')
+    r.until('it is turned on', lambda: a.ticked('base-use')[1])
+    r.until('the project is scanned again with it', lambda: any('--offline-db' in x for x in asked()))
+    r.until('it cannot be removed while in use', lambda: not a.can('base-remove'))
+    a.picture('database')
+
+    a.find('tidepool')
+    a.tap('tab-6')
+    a.see('Went by the database on this computer')
+    if not r.distro:
+        # This opens a folder, which on Windows would be on the person's own desktop.
+        a.tap('paper-sarif')
+        a.see('Saved the report as')
+        r.check('the report is saved outside the project', [f.read_text() for f in (r.data / 'reports').glob('tidepool-*.sarif')] == ['{"runs":[]}\n'] and not list(d.glob('*.sarif')))
+        r.until('its folder is shown', lambda: (r.home / 'shown').exists() and (r.home / 'shown').read_text().strip() == str(r.data / 'reports'))
+    a.picture('report')
+
+    a.tap('nav-7')
+    (bin.parent / 'cve-lite.cut').write_text('')
+    r.until('nothing else is running', lambda: a.can('base-update'))
+    r.until('it can be updated', lambda: (a.tap('base-update'), a.shows('Downloading it'))[1])
+    a.see('no space left')
+    r.check('a failed update leaves the old one', (base / 'advisories.db').read_text() == 'db\n')
+    a.tap('base-use')
+    r.until('it is turned off again', lambda: not a.ticked('base-use')[1])
+    r.until('and removed', lambda: a.can('base-remove') and (a.tap('base-remove'), not (base / 'advisories.db').exists())[1])
+
+    saved = lambda: json.loads((r.data / 'settings.json').read_text())['rules']
+    a.tap('osv')
+    a.type('http://osv.example.com')
+    a.tap('save-osv')
+    a.see('Not saved')
+    r.check('an address without encryption is refused', saved()['osv'] == '')
+    a.tap('free')
+    a.type('@tidepool/*, limpet')
+    a.tap('save-free')
+    r.until('packages that need not wait are kept', lambda: saved()['free'] == ['@tidepool/*', 'limpet'])
+    a.tap('without-free-0')
+    r.until('and one is taken out', lambda: saved()['free'] == ['limpet'])
+    a.tap('age-3')
+    r.until('the waiting time is kept', lambda: saved()['age_hours'] == 72)
+
+    ports = lambda: json.loads((r.data / 'settings.json').read_text())['ports']
+    a.tap('ports')
+    a.type('4100-4199, 5000-5099')
+    a.tap('save-ports')
+    r.until('port ranges are kept', lambda: ports() == [[4100, 4199], [5000, 5099]])
+    a.tap('without-ports-1')
+    r.until('and one is taken out', lambda: ports() == [[4100, 4199]])
+    a.tap('ports')
+    a.type('4199-4100')
+    a.tap('save-ports')
+    a.see('a range is two numbers')
+    r.check('a range that is the wrong way round is refused', ports() == [[4100, 4199]])
+    a.picture('ports')
+    plain, own = r.work / 'limpet', r.work / 'whelk'
+    for folder, script in ((plain, 'node server.js'), (own, 'PORT=4711 node server.js')):
+        folder.mkdir()
+        (folder / 'package.json').write_text(json.dumps({'name': folder.name, 'scripts': {'dev': script}}))
+    for folder in (plain, own):
+        a.tap('nav-1')
+        a.tap('add-project')
+        if r.distro:
+            a.tap(f'at-{r.distro}')
+        a.tap('path')
+        a.type(str(folder))
+        a.tap('find-projects')
+        r.until(f'reads {folder.name}', lambda: a.has('save'))
+        a.tap('save')
+        r.until(f'{folder.name} is added', lambda: str(folder) in {p['path'] for p in r.registry()})
+    got = {p['name']: p['port'] for p in r.registry()}
+    r.check('a new project gets its port from the range, and one that names a port keeps it', (got['limpet'], got['whelk']) == (4100, 4711), got)
+    a.picture('options')
+
+
+def secrets(r):
+    """What is in .env files, or was set in UanOps, does not leave the window by copying or through an assistant."""
+    npm = r.npm()
+    d, port = r.shop('tidepool')
+    del npm
+    (d / '.gitignore').write_text('node_modules\n.env*\n')
+    (d / '.env').write_text(''.join(f'{k}={json.dumps(v)}\n' for k, v in SECRETS.items()))
+    say = """
+const fs = require('fs')
+const all = [...fs.readFileSync(require('path').join(__dirname, 'said.txt'), 'utf8').split('\\n').filter(Boolean), process.env.LIMPET_TOKEN || '']
+for (const s of all) console.log('plain', s, 'address', encodeURIComponent(s), 'json', JSON.stringify({ s }))
+"""
+    (d / 'said.txt').write_text('\n'.join(SECRETS.values()) + '\n')
+    (d / 'say.js').write_text(say)
+    (d / 'server.js').write_text("require('./say.js')\n" + (d / 'server.js').read_text().replace("console.error('the tide went out')", "console.error('the tide went out', fs.readFileSync('said.txt', 'utf8'))").replace("const http", "const fs = require('fs')\nconst http", 1))
+    (d / 'check/build.js').write_text("require('../say.js')\nthrow new Error('no build today')\n")
+    r.git(d, 'add', '-A')
+    r.git(d, 'commit', '-qm', 'Says too much')
+    r.uanops('projects', 'set', 'tidepool', 'env', f'LIMPET_TOKEN={SET_HERE}')
+    from urllib.parse import quote
+    known = [f for v in (*SECRETS.values(), SET_HERE) for f in (v, quote(v, safe="!'()*-._~"), json.dumps(v)[1:-1])]
+    told = lambda text: sorted({f for f in known if f in text})
+
+    a = r.open()
+    a.find('tidepool')
+    a.tap('start')
+    r.until('the server answers', lambda: web(port))
+    a.tap('tab-1')
+    a.see(f'ready on {port}')
+    r.check('the window itself shows what the server prints', a.shows(SET_HERE))
+
+    def copied(key, box='find-output'):
+        a.tap(key)
+        r.until(f'{key} says that it copied', lambda: any(e.get('key') == key and e.get('label') == 'Copied' for e in a.all()))
+        a.tap(box)
+        a.press('a', cmd=True)
+        a.press('v', cmd=True)
+        text = lambda: next((e.get('text') or '' for e in a.all() if e.get('key') == box), '')
+        got = r.until('and it can be pasted', text)
+        a.press('a', cmd=True)
+        a.press('Backspace')
+        r.until('the box is empty again', lambda: not text())
+        return got
+    text = copied('cp-log')
+    r.check('the server output is copied without secrets', not told(text), told(text))
+    r.check('and says what was hidden', all(f'[hidden: {k}]' in text for k in (*SECRETS, 'LIMPET_TOKEN')) and 'ready on' in text, text)
+
+    # A check that fails, and prints them too.
+    a.tap('tab-0')
+    a.tap('stop')
+    r.until('it is stopped', lambda: web(port) is None)
+    packages(a, 'tidepool')
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    a.picture('update')
+    a.tap('tab-1')
+    a.tap('log-update')
+    a.see('no build today')
+    a.picture('last-update')
+    text = copied('cp-log')
+    r.check('so is what the last update printed', not told(text) and '[hidden: DB_PASSWORD]' in text, told(text) or text)
+    a.tap('tab-3')
+    a.tap('cp-check-Build')
+    a.tap('tab-1')
+    a.tap('find-output')
+    a.press('v', cmd=True)
+    text = r.until('a failed check can be pasted', lambda: next((e.get('text') for e in a.all() if e.get('key') == 'find-output'), None))
+    r.check('without secrets', not told(text) and 'no build today' in text, told(text) or text)
+    a.press('a', cmd=True)
+    a.press('Backspace')
+
+    # A crash that names them.
+    a.tap('start')
+    r.until('it runs again', lambda: web(port))
+    web(port, '/crash')
+    a.see('Ended by itself')
+    a.tap('log-activity')
+    a.see('Ended by itself with code 3')
+    a.picture('activity')
+    log = (r.data / 'events.jsonl').read_text()
+    r.check('what UanOps writes down about it has none', not told(log) and not told(json.dumps(json.loads('[' + ','.join(log.splitlines()) + ']'), ensure_ascii=False)), told(log))
+    r.check('nor what it shows as activity', not told(' '.join(e['text'] for e in a.all() if e.get('text') and e.get('key') != 'find-output')))
+
+    ask = [{'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'test', 'version': '1'}}}, {'jsonrpc': '2.0', 'method': 'notifications/initialized'}]
+    ask += [{'jsonrpc': '2.0', 'id': n, 'method': 'tools/call', 'params': {'name': tool, 'arguments': {'project': 'tidepool'}}} for n, tool in enumerate(('get_server_output', 'get_update_history', 'get_project', 'list_activity'), 1)]
+    p = subprocess.run([r.binary, 'mcp'], input=''.join(json.dumps(x) + '\n' for x in ask), env=r.env, cwd=r.data.parent, capture_output=True, text=True, timeout=60)
+    said = {x['id']: x for x in map(json.loads, p.stdout.splitlines()) if 'id' in x}
+    r.check('an assistant gets its answers', sorted(said) == [0, 1, 2, 3, 4] and not any(x.get('error') or x['result'].get('isError') for x in said.values()), p.stdout[-300:] + p.stderr[-300:])
+    flat = lambda v: v if isinstance(v, str) else ' '.join(map(flat, v.values() if isinstance(v, dict) else v)) if isinstance(v, (dict, list)) else str(v)
+    r.check('without secrets', not told(flat(list(said.values()))) and not told(p.stdout), told(flat(list(said.values()))))
+    r.check('and they had something to hide', '[hidden: DB_PASSWORD]' in flat(said[1]) and '[hidden: DB_PASSWORD]' in flat(said[2]))
+
+
+def dashboard(r):
+    """Every number, line and button of the dashboard leads to what it names, and to nothing else."""
+    r.npm()
+    shop, _ = r.shop('tidepool')
+    ports = {}
+    for name in ('barnacle', 'cockle', 'limpet', 'urchin', 'whelk'):
+        d, ports[name] = r.project(name)
+        r.add(d, ports[name])
+    for name in ('barnacle', 'urchin'):
+        (r.work / name / 'server.js').write_text((r.work / name / 'server.js').read_text() + '// changed\n')
+    away = r.work / 'away.git'
+    r.git(r.work / 'cockle', 'init', '-q', '--bare', str(away))
+    r.git(r.work / 'cockle', 'remote', 'add', 'origin', str(away))
+    r.git(r.work / 'cockle', 'push', '-q', '-u', 'origin', 'HEAD')
+    r.git(r.work / 'cockle', 'commit', '-q', '--allow-empty', '-m', 'Second')
+    everyone = {'barnacle', 'cockle', 'limpet', 'tidepool', 'urchin', 'whelk'}
+
+    a = r.open()
+    named = lambda key: a.ticked(key)[0]
+    keys = lambda start: [e['key'] for e in a.all() if (e.get('key') or '').startswith(start)]
+    listed = lambda: set(a.named('proj-').values())
+    key_of = lambda start, name: next((k for k, n in a.named(start).items() if n == name), None)
+    def home():
+        a.tap('nav-0')
+        r.until('the dashboard is there', lambda: a.has('dash'))
+    def line(start):
+        """The line under Needs attention that says this."""
+        return next((k for k, n in a.named('att-').items() if n.startswith(start)), None)
+    def follow(start):
+        home()
+        if a.has('all-jobs') and a.shows('Show all'):
+            a.tap('all-jobs')
+        r.until(f'the dashboard has "{start}"', lambda: line(start))
+        a.tap(line(start))
+    def number(what):
+        home()
+        r.until(f'the dashboard counts {what}', lambda: any(n.endswith(' ' + what) for n in a.named('total-').values()))
+        key, said = next((k, n) for k, n in a.named('total-').items() if n.endswith(' ' + what))
+        a.tap(key)
+        return said
+    r.until('all have been looked at', lambda: a.shows('uncommitted') and line('Look: barnacle'), 30)
+    a.tap('scan')
+    r.until('the scan ends', lambda: a.has('scan') and a.shows('vulnerabilities') and line('Review: Update gull'), 60)
+    a.picture('dashboard')
+
+    # The project that was looked at last has nothing to do with the line that is pressed next.
+    a.tap('nav-1')
+    a.tap(key_of('proj-', 'whelk'))
+    r.until('whelk is selected', lambda: named('title') == 'Open whelk')
+    follow('Look: barnacle and urchin')
+    r.until('the list of projects opens', lambda: a.has('title'))
+    a.picture('look')
+    r.check('a line about two projects shows these two', listed() == {'barnacle', 'urchin'}, listed())
+    r.check('and beside them one of the two', named('title') in ('Open barnacle', 'Open urchin'), named('title'))
+    a.tap('filter-0')
+    r.until('All shows every project again', lambda: listed() == everyone)
+
+    # Lines about one project.
+    follow('Look: cockle')
+    r.until('a line about one project opens its Git tab', lambda: a.has('tab-2') and a.shows('Second'))
+    follow('Review: Update gull in tidepool')
+    r.until('a vulnerable package opens in Patches', lambda: a.shows('Steals chips') and a.has('in-0'))
+
+    # Numbers. Each says how many, and shows as many.
+    for what, who in (('uncommitted', {'barnacle', 'urchin'}), ('to push', {'cockle'})):
+        said = number(what)
+        r.check(f'{what} counts them', said == f'{len(who)} {what}', said)
+        r.until(f'{what} shows them', lambda: listed() == who)
+    number('vulnerabilities')
+    r.until('vulnerabilities leads to Security', lambda: a.shows('Nothing selected'))
+    number('updates')
+    r.until('updates leads to Patches, with nothing selected', lambda: a.has('pack-0') and not a.shows('Steals chips'))
+    number('overrides')
+    r.until('overrides leads to Security', lambda: a.shows('forced versions'))
+    a.tap('nav-1')
+    r.until('Projects in the sidebar shows every project', lambda: listed() == everyone)
+
+    # What runs.
+    home()
+    cell = key_of('cell-', 'limpet')
+    a.tap(cell)
+    r.until('a project opens itself', lambda: a.shows(f"Stopped, uses port {ports['limpet']}"))
+    a.tap('start')
+    r.until('it runs', lambda: web(ports['limpet']))
+    home()
+    r.until('and is listed as running', lambda: key_of('run-', 'limpet'))
+    said = number('running')
+    r.check('running counts it', said == '1 of 6 running', said)
+    r.until('running shows it', lambda: listed() == {'limpet'})
+    home()
+    stop = next(k for k in keys('stop-'))
+    r.check('Stop names it', named(stop) == 'Stop limpet', named(stop))
+    a.tap(stop)
+    r.until('Stop stops it', lambda: web(ports['limpet']) is None)
+    r.until('and nothing runs', lambda: a.shows('Nothing is running.'))
+
+    # The cards below, and the buttons above.
+    for key, says in (('machine', 'Housekeeping'), ('sizes', 'Largest step')):
+        home()
+        a.tap(key)
+        r.until(f'{key} leads to {says}', lambda: a.shows(says))
+    home()
+    recent = key_of('recent-', 'Stopped')
+    a.tap(recent)
+    r.until('recent activity opens that entry', lambda: a.shows('Stopped') and not a.has('dash'))
+    home()
+    a.tap('add-project')
+    r.until('Add project opens the form', lambda: a.has('find-projects'))
+
+    # What was dealt with goes away, and one that is new comes.
+    r.git(r.work / 'barnacle', 'commit', '-qam', 'Done')
+    home()
+    a.tap('refresh')
+    r.until('only the other is left', lambda: line('Look: urchin') and not line('Look: barnacle'))
+    a.tap(line('Look: urchin'))
+    r.until('which now opens its Git tab', lambda: a.has('tab-2') and a.has('file-tick-0'))
+    shutil.move(r.work / 'whelk', r.work / 'gone')
+    home()
+    a.tap('refresh')
+    r.until('a missing folder is said', lambda: line('Open: whelk'))
+    a.picture('unreachable')
+    a.tap(line('Open: whelk'))
+    r.until('and opens that project', lambda: a.has('tab-0') and a.shows('whelk'))
+    r.check('looking around changed nothing', r.git(shop, 'status', '--porcelain') == '', r.git(shop, 'status', '--porcelain'))
+    shutil.move(r.work / 'gone', r.work / 'whelk')
+
+
+def screens(r, light=False):
+    """Every page and tab, wide and narrow, light and dark: nothing is cut off that a person needs."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    r.shop('a-project-with-quite-a-long-name-that-goes-on', lint=False)
+    for name in ('barnacle', 'cockle'):
+        r.add(*r.project(name))
+    a = r.open()
+    packages(a, 'tidepool')
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    (d / 'server.js').write_text((d / 'server.js').read_text() + '// changed\n')
+    (d / 'a file with a rather long name to see what happens to it.txt').write_text('new\n')
+    a.tap('start')
+    r.until('it runs', lambda: web(port))
+    pages = {'dashboard': 'nav-0', 'projects': 'nav-1', 'patches': 'nav-2', 'security': 'nav-3', 'dependencies': 'nav-4', 'housekeeping': 'nav-12', 'logs': 'nav-5', 'terminal': 'nav-6', 'settings': 'nav-7', 'notifications': 'nav-8', 'help': 'nav-9'}
+    tabs = {'overview': 0, 'project-logs': 1, 'git': 2, 'packages': 3, 'project-security': 6, 'project-settings': 4}
+    a.tap('nav-12')
+    r.until('Housekeeping has looked', lambda: a.shows('Looked'))
+    cut, bad = {}, {}
+    def look(name):
+        # Until nothing moves and nothing is being read.
+        r.until(f'{name} is there', lambda: not a.do('tree')['tree']['animating'] and not a.shows('Reading the project'), 10)
+        for e in a.all():
+            if e.get('textCut'):
+                cut.setdefault(name, set()).add(e['text'][:90])
+        if a.warned:
+            bad[name] = a.warned
+    if light:
+        a.tap('theme')
+    for width in (900, 1200, 1440):
+        a.do('window.resize', width=width, height=860)
+        at = f"{width}-{'light' if light else 'dark'}"
+        for name, key in pages.items():
+            a.tap(key)
+            look(f'{name}-{at}')
+            a.picture(f'{name}-{at}')
+        a.find('tidepool')
+        for name, n in tabs.items():
+            a.tap(f'tab-{n}')
+            look(f'{name}-{at}')
+            a.picture(f'{name}-{at}')
+    (r.out / 'cut.txt').write_text('\n'.join(f'{k}: {sorted(v)}' for k, v in cut.items()))
+    r.check('no layout warning on any of them', not bad, bad)
+    # Names, folders and messages can be of any length. What UanOps says itself has to fit.
+    theirs = (str(r.folder), 'a-project-with-quite', 'a file with a rather', 'npm audit: ')
+    # A press on an entry in Logs shows its details in full.
+    detail = 'gull from 1.0.0 to 1.0.1'
+    cut = {k: [t for t in v if t != detail and not any(x in t for x in theirs)] for k, v in cut.items()}
+    r.check('and no text of UanOps is cut off', not any(cut.values()), {k: v for k, v in cut.items() if v})
+    a.tap('stop')
+    r.until('it is stopped', lambda: web(port) is None)
+
+
+def screens_light(r):
+    """The same in the light theme."""
+    screens(r, light=True)
+
+
+# In the order of the plan. P0: a beta does not ship while one of these fails.
+def wsl(r):
+    """The helper in WSL: from an older version, damaged, and one that never answers."""
+    d, port = r.project('tidepool')
+    r.add(d, port)
+    place = r.home / '.local/share/uanops/agent'
+    helper, = place.glob('agent-*')
+    good = helper.read_bytes()
+
+    helper.rename(place / 'agent-0123456789abcdef')
+    a = r.open()
+    a.find('tidepool')
+    a.see(f'Stopped, uses port {port}')
+    r.check('an older helper makes way for the right one', [f.name for f in place.iterdir()] == [helper.name] and helper.read_bytes() == good)
+    a.close()
+
+    helper.unlink()
+    helper.write_text('#!/bin/sh\necho "bad sector" >&2\nexit 1\n')
+    helper.chmod(0o700)
+    a = r.open()
+    a.find('tidepool')
+    r.until('a damaged helper is put right', lambda: a.shows(f'Stopped, uses port {port}'), 30)
+    r.check('with a good copy', helper.read_bytes() == good)
+    a.close()
+
+    helper.unlink()
+    helper.write_text('#!/bin/sh\nexec sleep 1000\n')
+    helper.chmod(0o700)
+    a = r.open()
+    r.until('says that WSL does not answer', lambda: a.shows(f'{r.distro} does not answer'), 25)
+    a.picture('no-answer')
+    # WSL recovers: whatever held it up ends.
+    helper.unlink()
+    helper.write_bytes(good)
+    helper.chmod(0o700)
+    for pid, what in r.left().items():
+        if 'sleep 1000' in what:
+            os.kill(pid, signal.SIGKILL)
+    r.until('and stops saying so when it does', lambda: not a.shows('does not answer'), 30)
+    a.find('tidepool')
+    a.see(f'Stopped, uses port {port}', 30)
+    a.tap('start')
+    r.until('everything works again', lambda: web(port))
+    a.tap('stop')
+    r.until('stop ends it', lambda: web(port) is None)
+
+
+ALL = {'first-start': first_start, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
+# Only with --windows.
+WINDOWS = {'wsl': wsl}

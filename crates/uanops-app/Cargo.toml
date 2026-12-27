@@ -1,0 +1,28 @@
+[package]
+name = "uanops-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "UanOps desktop app, CLI, daemon and MCP in one binary"
+
+[[bin]]
+name = "uanops"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+# The Rune window. Turn off (`--no-default-features`) for a fast headless build: CLI, daemon, agent, MCP.
+gui = ["dep:rune", "dep:alacritty_terminal"]
+
+[build-dependencies]
+# The icon inside the Windows exe.
+embed-resource = "3"
+
+[dependencies]
+uanops-core = { path = "../uanops-core" }
+serde_json.workspace = true
+rune = { git = "https://github.com/anomalyco/rune", rev = "e9ff02c40ee9aa3148a0bff74a3fb6b7ffae74f0", optional = true }
+# The shells on the Terminal screen: it runs them and keeps their screens; Rune draws those.
+alacritty_terminal = { version = "0.26", default-features = false, optional = true }
