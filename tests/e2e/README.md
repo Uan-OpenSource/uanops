@@ -23,9 +23,11 @@ Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures
 | `reopen` | Servers go on when the window is closed or killed, and are recognised |
 | `update` | Scan, choose, checks before and after, trying it, a commit with only the files of the update |
 | `broken-update` | What an update broke, undo byte for byte, an install that fails |
+| `scripts` | A package that wants to run something when it is installed: nothing runs before an answer, allowing, undo, refusing |
 | `own-edits` | Edits before, during and after an update, cancelling it |
 | `interrupted` | UanOps is killed during an install: what goes on running, putting it back, edits made since |
 | `git` | Choosing files, own message, a hook that refuses, no branch, push, a refused push, a secret that holds a push back |
+| `blocked` | "Never push with a finding": a secret holds back a push by command and from the window |
 | `housekeeping` | Only what was ticked and confirmed goes, never through a link, from what runs, or something of the person's |
 | `dashboard` | Every number, line and button leads to the projects it names, and to no other |
 | `secrets` | What `.env` files hold stays out of copied text, the activity log and what an assistant is told |

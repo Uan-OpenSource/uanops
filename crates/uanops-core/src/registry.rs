@@ -112,6 +112,9 @@ pub struct Project {
     /// What its installs go through, by tool id.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub gates: BTreeSet<String>,
+    /// The install scripts of packages that were asked about, with the answer.
+    #[serde(default, skip_serializing_if = "crate::builds::Builds::is_empty")]
+    pub builds: crate::builds::Builds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<GitHub>,
     /// Started when UanOps opens.
@@ -262,7 +265,7 @@ pub fn import(old: &str, host: &HostId, into: &mut Registry) -> Result<Imported,
         report.added.push(p.id.clone());
         next.push(Project {
             id: p.id, name: p.name, description: p.description, host: host.clone(), path: p.path, port: p.port,
-            category: p.category, scripts: p.scripts, rules: Default::default(), holds: p.holds, gates: p.plugins.into_iter().filter(|(_, g)| g.enabled).map(|(id, _)| id).collect(), github: p.github, autostart: p.autostart, restart_on_crash: false, pull_on_start: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: BTreeMap::new(),
+            category: p.category, scripts: p.scripts, rules: Default::default(), builds: Default::default(), holds: p.holds, gates: p.plugins.into_iter().filter(|(_, g)| g.enabled).map(|(id, _)| id).collect(), github: p.github, autostart: p.autostart, restart_on_crash: false, pull_on_start: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: BTreeMap::new(),
         });
     }
     *into = next;

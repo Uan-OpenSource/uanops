@@ -490,6 +490,8 @@ enum Msg {
     Preparing(String),
     Prepared(String, Option<String>),
     Keeps,
+    /// The answers about install scripts that hold for all projects.
+    Answers(uanops_core::builds::Builds),
     Reinstalled(String, Result<patches::Reinstalled, String>),
     Rescanned(String, Scan),
     Removed(String),
@@ -1121,6 +1123,7 @@ fn apply(s: &mut State, m: Msg) {
             }
             refresh(s);
         }
+        Msg::Answers(all) => s.settings.rules.builds = all,
         Msg::Keeps => if let Some(l) = &mut s.link { l.keeps = true },
         Msg::Preparing(id) => {
             s.patching.failed.remove(&id);
@@ -1217,7 +1220,7 @@ pub fn tally(s: &mut State) {
             // Sample projects are not registered anywhere.
             None => {
                 blank = Project { id: a.id.clone(), name: a.name.clone(), path: a.path.clone(), port: a.port, category: String::new(), description: String::new(),
-                    host: Default::default(), scripts: Default::default(), holds: Default::default(), gates: Default::default(), rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: Default::default() };
+                    host: Default::default(), scripts: Default::default(), holds: Default::default(), gates: Default::default(), builds: Default::default(), rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: Default::default() };
                 &blank
             }
         };
@@ -1361,6 +1364,20 @@ pub fn set(s: &mut State, i: usize, what: Setting) {
         if let Err(e) = store().and_then(|d| control::set(&d, &id, &what)) {
             post.send(Msg::Notice(format!("Could not save the setting: {e}")));
         }
+        let _ = refresh.send(0);
+    });
+}
+
+/// Allows or refuses the install script of a package, or with None has it asked again.
+pub fn answer(s: &mut State, i: usize, name: &str, allow: Option<bool>, everywhere: bool) {
+    let (Some(link), Some(a)) = (&s.link, s.apps.get(i)) else { return };
+    let (post, refresh, id, name) = (link.post.clone(), link.refresh.clone(), a.id.clone(), name.to_string());
+    s.notice = None;
+    std::thread::spawn(move || {
+        match store().and_then(|d| { uanops_core::builds::answer(&d, &id, &name, allow, everywhere)?; d.load_settings() }) {
+            Ok(now) => post.send(Msg::Answers(now.rules.builds)),
+            Err(e) => post.send(Msg::Notice(format!("Could not save the answer: {e}"))),
+        };
         let _ = refresh.send(0);
     });
 }

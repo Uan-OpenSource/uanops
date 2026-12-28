@@ -423,7 +423,7 @@ pub(super) fn settings(s: &State, i: usize, p: &Pal) -> (Vec<El>, Vec<El>) {
             .child(text_input(&s.variable, BODY).key("variable").label("New variable").color(p.text).placeholder("NAME=value", p.muted).single_line()
                 .w(0.0).grow(1.0).shrink().on_edit(|s: &mut State| &mut s.variable).on_submit(move |s: &mut State, _: &mut Tx| add_variable(s, i))))
         .child(secondary("add-variable", "Add", p).on_press(move |s: &mut State| add_variable(s, i))));
-    (vec![running, guard, vars], vec![checks::view(s, i, x, p), ahead])
+    (vec![running, guard, vars], vec![checks::view(s, i, x, p), builds::answers(s, i, x, p), ahead])
 }
 
 /// Every update, by package.

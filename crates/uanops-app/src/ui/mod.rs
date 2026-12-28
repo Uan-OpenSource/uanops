@@ -4,6 +4,7 @@
 //! Every status carries a word, not only a colour.
 
 mod browser;
+mod builds;
 mod checks;
 mod dash;
 pub mod commit;

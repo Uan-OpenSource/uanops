@@ -61,6 +61,7 @@ How the security tools do their work. Leave this as it is unless you need someth
 - **Packages that need not wait**: such as your own. The field shows how to name all packages of a company at once. They are still checked for malware.
 - **Your own npm registries**: Safe Chain watches downloads from these too.
 - **Look inside encoded text** and **Report allowed lines too**: for Gitleaks, once it is on.
+- **Never push with a finding**: takes away **Push anyway**, so nothing gets past Gitleaks. See [Git](git.md).
 
 ## Alerts
 

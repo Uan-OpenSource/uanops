@@ -1,5 +1,6 @@
 //! File work a host does itself, so that nothing here depends on the shell or the tools of one system.
 use super::Host;
+use crate::builds::Built;
 use super::local::LocalHost;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,9 @@ pub enum Files {
     /// Every package below the node_modules of this folder: its name, version, and whether it runs something of its own when
     /// it is installed. Links are not followed. `Vec<(String, String, bool)>`
     Installed { path: String },
+    /// The packages below this folder that run something of their own when they are installed, however the package manager
+    /// keeps them, and what they run. Links are not followed. `Vec<Built>`
+    Builds { path: String },
     /// Reads the environment anew, to find programs that were installed since. Answers nothing.
     Again,
     /// Folders where people keep their projects and that have some, most likely first. `Vec<String>`
@@ -165,6 +169,15 @@ impl LocalHost {
             Files::Projects { path } => Ok(json!(projects(Path::new(path), 500, 20_000, Duration::from_secs(25)).map_err(|e| format!("{path}: {e}"))?)),
             Files::Members { path } => Ok(json!(members(Path::new(path)))),
             Files::Installed { path } => Ok(json!(installed(&Path::new(path).join("node_modules")))),
+            Files::Builds { path } => {
+                let root = Path::new(path);
+                let below = |f: PathBuf| -> Vec<PathBuf> { std::fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.path().join("node_modules")).collect() };
+                // Yarn keeps those in folders that are all called `package`.
+                let stored = below(root.join("node_modules/.store")).into_iter().filter_map(|f| f.parent().map(Path::to_path_buf));
+                let mut out = walk(root, [root.join("node_modules")].into_iter().chain(below(root.join("node_modules/.pnpm"))).chain(below(root.join(".yarn/unplugged"))).chain(stored).collect());
+                out.retain(|b| !b.runs.is_empty());
+                Ok(json!(out))
+            }
             Files::Again => {
                 super::local::read_env_again();
                 Ok(Value::Null)
@@ -335,10 +348,17 @@ fn search(dir: &Path, name: &str, p: &[String], left: &mut usize, found: &mut st
 }
 
 fn installed(modules: &Path) -> Vec<(String, String, bool)> {
+    let mut out: Vec<_> = walk(modules, vec![modules.to_path_buf()]).into_iter().map(|b| (b.name, b.version, !b.runs.is_empty())).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+/// Every package in these node_modules folders, with its install scripts.
+fn walk(root: &Path, mut todo: Vec<PathBuf>) -> Vec<Built> {
     let below = |f: &Path| -> Vec<PathBuf> { std::fs::read_dir(f).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect() };
     let mut out = Vec::new();
     // Bun can keep every package in a folder of its own, with links between them.
-    let mut todo: Vec<PathBuf> = below(&modules.join(".bun")).into_iter().map(|f| f.join("node_modules")).chain([modules.to_path_buf()]).collect();
+    todo.extend(todo.clone().iter().flat_map(|m| below(&m.join(".bun"))).map(|f| f.join("node_modules")));
     while let Some(f) = todo.pop() {
         for p in below(&f) {
             let name = p.file_name().unwrap_or_default().to_string_lossy();
@@ -348,8 +368,13 @@ fn installed(modules: &Path) -> Vec<(String, String, bool)> {
             for p in if name.starts_with('@') { below(&p) } else { vec![p.clone()] } {
                 let about: Value = std::fs::read(p.join("package.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
                 if let (Some(name), Some(version)) = (about["name"].as_str(), about["version"].as_str()) {
-                    let runs = ["preinstall", "install", "postinstall"].iter().any(|s| about["scripts"][*s].is_string()) || p.join("binding.gyp").is_file();
-                    out.push((name.to_string(), version.to_string(), runs));
+                    let mut runs: Vec<String> = ["preinstall", "install", "postinstall"].iter().filter_map(|s| Some(format!("{s}: {}", about["scripts"][*s].as_str()?))).collect();
+                    // npm does this by itself, unless one of the first two is there.
+                    if p.join("binding.gyp").is_file() && about["gypfile"] != false && !["preinstall", "install"].iter().any(|s| about["scripts"][*s].is_string()) {
+                        runs.insert(0, "install: node-gyp rebuild".into());
+                    }
+                    let folder = p.strip_prefix(root).unwrap_or(&p).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                    out.push(Built { folder, name: name.to_string(), version: version.to_string(), runs: runs.join("; ") });
                 }
                 todo.push(p.join("node_modules"));
             }

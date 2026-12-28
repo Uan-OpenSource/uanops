@@ -20,6 +20,8 @@ If a find is real, take it out of the commit itself. Deleting it in a new commit
 
 If it is a false alarm, press **Push anyway**. That lets through only what is listed. To keep it from coming back, put the comment `gitleaks:allow` on that line, or describe it in a `.gitleaks.toml` file in your project.
 
+To have no way past a finding, turn on **Never push with a finding** in Settings, under **Tool options**. It is there once Gitleaks is on. **Push anyway** is then gone, for every push from UanOps. To allow a false alarm, press **Copy IDs**, put them in a file named `.gitleaksignore` in the top folder of the repository, and press **Check again**. The comment `gitleaks:allow` helps only if it is in the same commit as the line.
+
 If Gitleaks is on but not installed, or cannot read the commits, UanOps does not push either and says why.
 
 Gitleaks finds what looks like a known kind of key, so it can miss some. It does not see what only a merge commit adds, and it does not look when you push from a terminal or another program.

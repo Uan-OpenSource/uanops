@@ -39,6 +39,24 @@ The checks are the project's types, lint, tests, build and pages, as far as it h
 
 UanOps says so on the **Packages** and **Lint** tabs, and can set up Biome instead. See [Lint](lint.md).
 
+## Install scripts
+
+Some packages want to run a command on your computer when they are installed. Undo puts files and versions back, but not what such a command did. UanOps therefore installs every update with these commands switched off, with npm, pnpm, Yarn and Bun, and asks you first.
+
+1. If an update brings a command that is new to the project, UanOps stops, puts everything back and shows the package and its command on the **Packages** tab.
+2. Press **Allow** or **Refuse**. Tick **Same answer in all projects** if it holds everywhere.
+3. Press **Update again**.
+
+- Some packages need their command to work, for example because it fetches a program for your system. If you refuse it and a check fails, that may be why.
+- You are asked again when a later version wants to run another command. UanOps compares the command itself, not the files it starts. A new version of a package you allowed can do something else with the same command.
+- What your project itself already allows is not asked about: approved packages with pnpm, trusted packages with Bun, `dependenciesMeta` with newer Yarn, and `allowScripts` with newer npm. What those hold back stays off. npm 12 holds back everything that is not approved; the update then says which package it was, and `npm approve-scripts` with its name approves it.
+- A version that was installed before the update is not asked about either, because its command ran back then.
+- Updates that UanOps prepares by itself never allow anything. They wait for your answer.
+
+Your answers are in the project's **Settings**, under **Install scripts**. **Ask again** forgets one.
+
+This holds for what UanOps installs. If you install packages in a terminal, your package manager goes by its own rules.
+
 ## Update several projects
 
 **Patches** lists updates by package, over all projects. The buttons there update every project that needs it. Each project is installed and checked by itself, so one that breaks does not stop the others.

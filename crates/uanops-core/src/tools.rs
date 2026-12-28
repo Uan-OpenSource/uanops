@@ -75,6 +75,11 @@ pub struct Rules {
     pub encoded: bool,
     /// Gitleaks also reports lines that are marked `gitleaks:allow`.
     pub strict: bool,
+    /// What Gitleaks found can not be let through.
+    pub block: bool,
+    /// Answers about the install scripts of packages that hold for all projects.
+    #[serde(skip_serializing_if = "crate::builds::Builds::is_empty")]
+    pub builds: crate::builds::Builds,
 }
 /// The project with the choices from Settings, for everything that runs a tool on it.
 pub fn equipped(store: &dyn crate::store::Store, p: &Project) -> Result<Project, String> {

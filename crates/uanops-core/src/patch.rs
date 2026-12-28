@@ -1,6 +1,7 @@
 //! Applying updates to one project, in its own folder. That folder is the development environment: a patch is
 //! installed and checked there, can be tried there, and is committed or undone afterwards, when a person says so.
 //! Patching several projects is this, once for each.
+use crate::builds::{self, Built};
 use crate::events::{Area, How, note, told};
 use crate::stale::{MARK, Stale, locked, stale};
 use crate::lint::{self, Linted, NoLint};
@@ -137,6 +138,9 @@ pub struct Patch {
     /// When it set up a linter instead of updating packages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linted: Option<Linted>,
+    /// The packages with install scripts that were there before, for an undo. None in updates from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<Vec<Built>>,
 }
 impl Patch {
     /// Its packages are what the project has now, or had until someone changed them again.
@@ -685,12 +689,13 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
     if !(host.is_dir(&format!("{}/node_modules", p.path))? || managers::plug_and_play(host, &p.path)) || stale(host, &p.path, manager).is_ok_and(|s| !s.is_empty()) {
         say("Installing what the lockfile has");
         let was = packages::look(host, &p.path)?.0;
-        let done = install(host, p, manager, false, cancel, &mut notes);
+        let here = built(host, p, manager)?;
+        let done = install(host, p, manager, false, cancel, &mut notes).and_then(|()| run_builds(host, store, p, manager, false, &here, Unsaid::Ask { keep: true }, cancel, &mut notes));
         // Also when it failed: a lockfile that is left changed would stand in the way of every later update.
         if manifests(&packages::look(host, &p.path)?.0) == manifests(&was) {
             locks_back(host, p)?;
         }
-        done.map_err(|e| format!("it does not install even without the update: {e}"))?;
+        done.map_err(|e| if e.starts_with(builds::ASKS) { e } else { format!("it does not install even without the update: {e}") })?;
         revertible(host, p)?;
     }
     // Known vulnerabilities and versions beforehand: an override is there for a reason, which may not be gone.
@@ -751,8 +756,9 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
     // The checks can take long, and a person may have gone on working.
     revertible(host, p).map_err(|e| format!("while the checks ran, something changed, so nothing was updated: {e}"))?;
 
+    let here = built(host, p, manager)?;
     // From here on, leaving early means putting everything back. The record is there in case UanOps does not get to it.
-    past.insert(0, Patch { at_ms: now_ms(), stage: Stage::Begun, changes: changes.clone(), checks: vec![], still: vec![], unsure: false, skipped: skipped.clone(), notes: vec![], fingerprint: packages::look(host, &p.path)?.0, pull_request: None, linted: linted.clone() });
+    past.insert(0, Patch { at_ms: now_ms(), stage: Stage::Begun, changes: changes.clone(), checks: vec![], still: vec![], unsure: false, skipped: skipped.clone(), notes: vec![], fingerprint: packages::look(host, &p.path)?.0, pull_request: None, linted: linted.clone() , built: Some(here.clone()) });
     past.truncate(KEEP);
     store.save_patches(&p.id, &past)?;
     // Packages of which the lockfile keeps a version that an override was to replace.
@@ -775,8 +781,9 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
             install(host, p, manager, false, cancel, &mut notes)?;
             if manager == "npm" && !stay.is_empty() {
                 // As below: npm keeps what the lockfile says.
-                npm_update(host, p, stay, gate, cancel)?;
+                npm_update(host, p, stay, gate, cancel, &mut notes)?;
             }
+            run_builds(host, store, p, manager, false, &here, Unsaid::Ask { keep: false }, cancel, &mut notes)?;
             ours(false)?;
             if !again.is_empty() {
                 let left = tool.mend(host, p, None, false, cancel)?.done;
@@ -797,6 +804,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
             put(host, p, "package.json", &lint::package(&text, l)?)?;
             ours(true)?;
             install(host, p, manager, false, cancel, &mut notes)?;
+            run_builds(host, store, p, manager, false, &here, Unsaid::Ask { keep: false }, cancel, &mut notes)?;
             ours(false)?;
             changes[0].now = Some(l.version.clone());
             say("Looking at the code");
@@ -832,7 +840,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
         let forced: Vec<String> = changes.iter().filter(|c| c.forced).map(|c| c.package.clone()).collect();
         if manager == "npm" && !forced.is_empty() {
             // npm keeps what the lockfile says, whatever a new override asks for.
-            npm_update(host, p, forced, gate, cancel)?;
+            npm_update(host, p, forced, gate, cancel, &mut notes)?;
         }
         ours(false)?;
         if pin {
@@ -865,6 +873,9 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
                 }
             }
         }
+        // Last, when it is certain what the update brings.
+        run_builds(host, store, p, manager, false, &here, Unsaid::Ask { keep: false }, cancel, &mut notes)?;
+        ours(false)?;
         let after = run(Some(&before))?;
         Ok((changes, notes, after))
     };
@@ -873,7 +884,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
         Err(e) => {
             say("Putting everything back");
             distrust(host, p, manager);
-            return Err(match keep(host, p, &past[0].fingerprint, false).and_then(|kept| restore(host, p, manager, past[0].linted.as_ref()).map(|()| kept)) {
+            return Err(match keep(host, p, &past[0].fingerprint, false).and_then(|kept| restore(host, store, p, manager, &past[0]).map(|_| kept)) {
                 Ok(kept) => {
                     past.remove(0);
                     store.save_patches(&p.id, &past)?;
@@ -913,7 +924,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
         notes.push("package.json or the lockfile was changed while the checks ran. UanOps leaves that alone, so commit or undo this update with Git.".into());
     }
     let checks = commands.into_iter().zip(before).zip(after).map(|(((name, _), b), a)| Check { name, before: Some(b.0), after: Some(a.0), output: if a.0 { String::new() } else { a.1 } }).collect();
-    let patch = Patch { at_ms: now_ms(), stage: Stage::Applied, changes, checks, still, unsure, skipped, notes, fingerprint: std::mem::take(&mut past[0].fingerprint), pull_request: None, linted };
+    let patch = Patch { at_ms: now_ms(), stage: Stage::Applied, changes, checks, still, unsure, skipped, notes, fingerprint: std::mem::take(&mut past[0].fingerprint), pull_request: None, linted, built: Some(here) };
     past[0] = patch.clone();
     store.save_patches(&p.id, &past)?;
     record::add(store, p, "applied", json!({ "summary": message(&patch).0, "changes": patch.changes, "checks": patch.checks.iter().map(|c| json!({ "name": c.name, "before": c.before, "after": c.after })).collect::<Vec<_>>(), "stillVulnerable": patch.still }));
@@ -1159,7 +1170,8 @@ fn reinstall_unseen(host: &dyn Host, store: &dyn Store, p: &Project, cancel: &Ca
     let kept = had.iter().filter(|f| *f != "bun.lockb" && (manager == "yarn" || !f.ends_with("package.json"))).map(|f| Ok((host.read_file(&format!("{}/{f}", p.path))?, f))).collect::<Result<Vec<_>, String>>()?;
     let mut notes = Vec::new();
     tell(Said::Step("Installing what the lockfile has"));
-    let done = install(host, p, manager, true, cancel, &mut notes);
+    let here = built(host, p, manager)?;
+    let done = install(host, p, manager, true, cancel, &mut notes).and_then(|()| run_builds(host, store, p, manager, true, &here, Unsaid::Ask { keep: true }, cancel, &mut notes));
     // Also when it failed. They may hold changes that are not committed, so Git is not asked.
     for (text, f) in &kept {
         if host.read_file(&format!("{}/{f}", p.path)).as_ref() != Ok(text) {
@@ -1212,6 +1224,9 @@ pub fn ready(host: &dyn Host, store: &dyn Store, p: &Project) -> Result<(), Stri
         Some(Stage::Applied) => return Err("its last update still waits to be committed or undone".into()),
         Some(Stage::Interrupted) => return Err("its last update was interrupted".into()),
         _ => {}
+    }
+    if !builds::waiting(p).is_empty() {
+        return Err("the install scripts of packages wait for your answer".into());
     }
     store.lock_patches(&p.id)?.ok_or(BUSY)?;
     stopped(host, p).map_err(|e| if e.starts_with("stop it first") { "it is running".into() } else { e })?;
@@ -1329,7 +1344,11 @@ pub fn told_listed(all: usize, wrong: &[(String, String)], push: bool) -> String
         _ => format!("{verb} {done} of {all} projects."),
     };
     for (name, why) in wrong.iter().take(MOST) {
-        out += &format!("\n{name}: {}", why.lines().find(|l| !l.trim().is_empty()).unwrap_or("it failed"));
+        let mut lines = why.lines().filter(|l| !l.trim().is_empty());
+        let first = lines.next().unwrap_or("it failed");
+        // One that ends like this says nothing without the next.
+        let next = lines.next().filter(|_| first.ends_with(':')).map_or(String::new(), |l| format!(" {l}"));
+        out += &format!("\n{name}: {first}{next}");
     }
     if wrong.len() > MOST {
         out += &format!("\nAnd {} more. Logs has them all.", wrong.len() - MOST);
@@ -1409,12 +1428,12 @@ fn undo_unseen(host: &dyn Host, store: &dyn Store, p: &Project) -> Result<Option
     if cut {
         distrust(host, p, manager);
     }
-    restore(host, p, manager, past[0].linted.as_ref())?;
+    let left = restore(host, store, p, manager, &past[0])?;
     past[0].stage = Stage::Undone;
     store.save_patches(&p.id, &past)?;
     record::add(store, p, "undone", json!({ "summary": message(&past[0]).0 }));
     let _ = packages::scan_quietly(host, store, p, &Cancel::default());
-    Ok(kept)
+    Ok(match (kept, left) { (Some(k), Some(l)) => Some(format!("{k}\n{l}")), (k, l) => k.or(l) })
 }
 
 /// Commits the dependency files and nothing else.
@@ -1638,21 +1657,42 @@ fn lenient(host: &dyn Host, p: &Project, argv: &mut Vec<String>, gate: Option<&d
     argv.push("--legacy-peer-deps".into());
     Ok((installing(host, p, argv, gate, cancel)?, true))
 }
-fn npm_update(host: &dyn Host, p: &Project, names: Vec<String>, gate: Option<&dyn Gate>, cancel: &Cancel) -> Result<(), String> {
-    let mut argv: Vec<String> = ["npm", "update", "--no-audit", "--no-fund"].into_iter().chain(gate.map(|_| "--ignore-scripts")).map(String::from).chain(names).collect();
-    let out = lenient(host, &whole_tree(p), &mut argv, gate, cancel)?.0;
-    if out.ok() { Ok(()) } else { Err(why(&out)) }
+/// Says once that npm had to be told to let versions pass that do not officially fit.
+fn say_lenient(notes: &mut Vec<String>) {
+    const SAID: &str = "Some packages do not officially support each other's versions. It was installed with --legacy-peer-deps.";
+    if !notes.iter().any(|n| n == SAID) {
+        notes.push(SAID.into());
+    }
+}
+fn npm_update(host: &dyn Host, p: &Project, names: Vec<String>, gate: Option<&dyn Gate>, cancel: &Cancel, notes: &mut Vec<String>) -> Result<(), String> {
+    let mut argv: Vec<String> = ["npm", "update", "--no-audit", "--no-fund"].into_iter().chain(["--ignore-scripts"]).map(String::from).chain(names).collect();
+    let (out, legacy) = lenient(host, &whole_tree(p), &mut argv, gate, cancel)?;
+    if !out.ok() {
+        return Err(why(&out));
+    }
+    if legacy {
+        say_lenient(notes);
+    }
+    Ok(())
 }
 
+/// The command that installs what the project asks for, and what makes it run no scripts.
+fn install_command(host: &dyn Host, p: &Project, manager: &str, frozen: bool) -> Result<(Vec<String>, &'static str), String> {
+    Ok(match manager {
+        "yarn" | "bun" => { let lock = managers::lockfile(host, &p.path, manager)?; (managers::install(manager, &lock, frozen), managers::quietly(manager, &lock)) }
+        "pnpm" => (["pnpm", "install", "--no-frozen-lockfile"].map(String::from).into(), "--ignore-scripts"),
+        _ => (["npm", "install", "--no-audit", "--no-fund"].map(String::from).into(), "--ignore-scripts"),
+    })
+}
+/// Installs without running any script; those are for [`run_builds`], once everything is there.
+///
 /// With `frozen`, Yarn and Bun leave the lockfile alone or fail; npm and pnpm may still touch it.
 fn install(host: &dyn Host, p: &Project, manager: &str, frozen: bool, cancel: &Cancel, notes: &mut Vec<String>) -> Result<(), String> {
-    let other = ["yarn", "bun"].contains(&manager);
-    let lock = if other { managers::lockfile(host, &p.path, manager)? } else { String::new() };
-    let silent = if other { managers::quietly(manager, &lock) } else { "--ignore-scripts" };
-    let mut argv: Vec<String> = if other { managers::install(manager, &lock, frozen) } else if manager == "pnpm" { ["pnpm", "install", "--no-frozen-lockfile"].map(String::from).into() } else { ["npm", "install", "--no-audit", "--no-fund"].into_iter().map(String::from).collect() };
+    let (mut argv, silent) = install_command(host, p, manager, frozen)?;
+    argv.push(silent.into());
     let members = workspaces::of(host, &p.path)?;
     // From scratch after one that was stopped halfway. The mark goes last, so this can be stopped too.
-    if files::ask::<Option<u64>>(host, &Files::Size { path: mark(p) })?.is_some() {
+    if files::ask::<Option<u64>>(host, &Files::Size { path: mark(p) })?.is_some() && unbuilt(host, p).is_none() {
         end_work(host, p)?;
         files::ask::<()>(host, &Files::Empty { path: format!("{}/node_modules", p.path), keep: MARK.into() })?;
         for m in &members[1..] {
@@ -1664,17 +1704,10 @@ fn install(host: &dyn Host, p: &Project, manager: &str, frozen: bool, cancel: &C
         // The gate does not see what comes from a cache.
         g.vet(host, &locked(host, &p.path, manager)?, cancel)?;
     }
-    let strange = !on_install(host, p, &members).is_empty();
-    // Behind a gate nothing runs before everything was looked up.
-    let quiet = strange || gate.is_some();
-    if quiet {
-        // Leaves out the packages' own install scripts too; those are made up for below.
-        argv.push(silent.into());
-    }
     let q = whole_tree(p);
     let (out, legacy) = lenient(host, &q, &mut argv, gate, cancel)?;
     if legacy && out.ok() {
-        notes.push("Some packages do not officially support each other's versions. It was installed with --legacy-peer-deps.".into());
+        say_lenient(notes);
     }
     // pnpm has been seen to fail and still report success.
     if !out.ok() || (manager == "pnpm" && tail(&out).contains("ERR_PNPM_")) {
@@ -1687,50 +1720,169 @@ fn install(host: &dyn Host, p: &Project, manager: &str, frozen: bool, cancel: &C
             return Err(e);
         }
     }
-    // Yarn itself makes up for scripts that were held back. Without node_modules there is no other way.
-    let yarn = manager == "yarn";
-    let pnp = yarn && managers::plug_and_play(host, &p.path);
-    if pnp && strange && quiet {
-        notes.push("The install scripts of packages were not run. If one needs it, run `yarn install` in the project.".into());
+    Ok(())
+}
+
+/// The installed packages with install scripts. After an install that stopped for an answer, those from before it.
+fn built(host: &dyn Host, p: &Project, manager: &str) -> Result<Vec<Built>, String> {
+    if files::ask::<Option<u64>>(host, &Files::Size { path: mark(p) })?.is_some() {
+        return Ok(unbuilt(host, p).unwrap_or_default());
     }
-    let build = if !quiet || pnp || (yarn && !strange) { Vec::new() } else { built_on_install(host, p, manager, &lock, &members[0].pkg)? };
-    if !build.is_empty() {
+    in_use(host, p, manager)
+}
+/// pnpm and Bun leave versions lying about that are no longer used, or never were because an install was put back. Taking one
+/// of those for installed would run its script, or skip it, without a word.
+fn in_use(host: &dyn Host, p: &Project, manager: &str) -> Result<Vec<Built>, String> {
+    let mut all = builds::installed(host, &p.path)?;
+    let list = match manager {
+        _ if all.is_empty() => return Ok(all),
+        "npm" => {
+            // A package can be installed under the name of another and claim to be it. npm notes what it really is.
+            let real: Value = host.read_file(&format!("{}/node_modules/.package-lock.json", p.path)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            for b in &mut all {
+                if let Some(n) = real["packages"][&b.folder]["name"].as_str() {
+                    b.name = n.into();
+                }
+            }
+            return Ok(all);
+        }
+        // Its own record of what it installed. Without one there is no telling, so nothing counts as installed.
+        "pnpm" => match host.read_file(&format!("{}/node_modules/.pnpm/lock.yaml", p.path)) { Ok(l) => crate::stale::locked_in(&l, manager)?, Err(_) => return Ok(Vec::new()) },
+        "bun" => locked(host, &p.path, manager)?,
+        _ => return Ok(all),
+    };
+    let list: BTreeSet<(String, String)> = list.into_iter().collect();
+    Ok(all.into_iter().filter(|b| list.contains(&(b.name.clone(), b.version.clone()))).collect())
+}
+/// What the mark of an install says that is whole, but whose install scripts were not run. None for one that was cut short.
+fn unbuilt(host: &dyn Host, p: &Project) -> Option<Vec<Built>> {
+    serde_json::from_str(&host.read_file(&mark(p)).ok()?).ok()
+}
+
+/// What becomes of an install script nobody said anything about.
+enum Unsaid<'a> {
+    /// The install stops for an answer. `keep` leaves a mark for the next one to go on from; without it, the caller puts all back.
+    Ask { keep: bool },
+    /// It runs if this version was there before. Any others are left out, and that is said. None knows of no version.
+    Leave(Option<&'a [Built]>),
+}
+
+/// Runs the install scripts of packages that are new since `here` and may run them, then the project's own.
+#[allow(clippy::too_many_arguments)]
+fn run_builds(host: &dyn Host, store: &dyn Store, p: &Project, manager: &str, frozen: bool, here: &[Built], unsaid: Unsaid, cancel: &Cancel, notes: &mut Vec<String>) -> Result<(), String> {
+    let members = workspaces::of(host, &p.path)?;
+    let gate = tools::gate(host, p)?;
+    let q = whole_tree(p);
+    let all = in_use(host, p, manager)?;
+    let does = if all.is_empty() { None } else { Some(allows(host, p, manager, &members[0].pkg)?) };
+    // Under another name it may only pose as one that the project trusts.
+    let does = |b: &Built| does.as_ref().and_then(|d| d(&b.name)).filter(|y| !y || b.alias() == b.name);
+    // The package manager would not run these either.
+    let (off, all): (Vec<Built>, Vec<Built>) = all.into_iter().partition(|b| does(b) == Some(false));
+    let off: Vec<Built> = off.into_iter().filter(|b| !here.contains(b)).collect();
+    if manager == "npm" && !off.is_empty() && matches!(unsaid, Unsaid::Ask { .. }) {
+        let mut names: Vec<&str> = off.iter().map(|b| b.name.as_str()).collect();
+        names.sort();
+        names.dedup();
+        notes.push(format!("npm holds back the install scripts of {}, because this project has not approved them. To approve them, run `npm approve-scripts {}` in the project.", names.join(", "), names.join(" ")));
+    }
+    let (own, every) = builds::said(store, &p.id)?;
+    let refused = |b: &Built| [&own, &every].into_iter().find_map(|l| l.get(&b.key()).filter(|x| x.runs == b.runs).and_then(|x| x.allow)) == Some(false);
+    let mut held = all.iter().any(refused);
+    let had = match unsaid { Unsaid::Leave(Some(h)) => h, _ => &[] };
+    let mut new = builds::sort(all, here, had, &own, &every, &|b| does(b) == Some(true));
+    if let Unsaid::Ask { keep } = unsaid {
+        // npm and Yarn 1 can be told to run none at all.
+        if !new.asks.is_empty() && silenced(host, p, manager, cancel) {
+            new.asks.clear();
+            held = true;
+        }
+        builds::ask(store, &p.id, &new.asks)?;
+        if !new.asks.is_empty() {
+            if keep {
+                files::write(host, mark(p), &serde_json::to_string(here).map_err(|e| e.to_string())?)?;
+            }
+            return Err(format!("{}:\n{}\nAllow or refuse {}, then try again. None of them ran.", builds::ASKS, builds::told(&new.asks), if new.asks.len() == 1 { "it" } else { "each" }));
+        }
+    } else if let Unsaid::Leave(None) = unsaid {
+        new.run.append(&mut new.asks);
+    } else if !new.asks.is_empty() {
+        held = true;
+        notes.push(format!("Install scripts that were not run, because nobody has allowed them: {}", builds::names(&new.asks)));
+    }
+    if !new.refused.is_empty() {
+        notes.push(format!("Install scripts that were not run, because you refused them: {}. If a check fails, that may be why.", builds::names(&new.refused)));
+    }
+    let strange = !on_install(host, p, &members).is_empty();
+    let scripts: Vec<(&Member, &str)> = members[1..].iter().chain(&members[..1]).flat_map(|m| OWN.iter().filter(|s| m.pkg["scripts"][**s].is_string()).map(move |s| (m, *s))).collect();
+    let (yarn, pnp) = (manager == "yarn", manager == "yarn" && managers::plug_and_play(host, &p.path));
+    let ok = |out: Output| if out.ok() { Ok(()) } else { Err(why(&out)) };
+    // Yarn itself makes up for scripts that were held back, but for all of them.
+    let again = !held && !strange;
+    if pnp && !again {
+        if !new.run.is_empty() || held {
+            notes.push("The install scripts of packages were not run. If one needs it, run `yarn install` in the project.".into());
+        }
+        return Ok(());
+    }
+    if !new.run.is_empty() && !(yarn && again) {
         // By name: without names, the project's own scripts would run after all.
+        let mut which: Vec<String> = new.run.iter().map(|b| format!("{}@{}", b.alias(), b.version)).collect();
+        which.sort();
+        which.dedup();
         let each = (manager == "pnpm" && members.len() > 1).then_some("-r");
-        let argv: Vec<String> = [if other { "npm" } else { manager }, "rebuild"].into_iter().chain(each).map(String::from).chain(build).collect();
-        let out = installing(host, &q, &argv, gate, cancel)?;
-        if !out.ok() {
-            return Err(why(&out));
-        }
+        let argv: Vec<String> = [if manager == "pnpm" { manager } else { "npm" }, "rebuild"].into_iter().chain(each)
+            // It is Yarn or Bun that says what may run there, not npm's own list. Only what is named is rebuilt.
+            .chain((!["npm", "pnpm"].contains(&manager)).then_some("--dangerously-allow-all-scripts")).map(String::from).chain(which).collect();
+        ok(installing(host, &q, &argv, gate, cancel)?)?;
     }
-    if gate.is_some() && !strange && (yarn || members.iter().any(|m| OWN.iter().any(|s| m.pkg["scripts"][*s].is_string()))) {
-        // The project's own install scripts, which were held back too. There is nothing left to install.
-        let argv: Vec<String> = argv.into_iter().filter(|a| a != silent).collect();
-        let out = installing(host, &q, &argv, gate, cancel)?;
-        if !out.ok() {
-            return Err(why(&out));
-        }
+    if strange || (scripts.is_empty() && !(yarn && !new.run.is_empty())) {
+        return Ok(());
+    }
+    if again {
+        // There is nothing left to install.
+        let (mut argv, _) = install_command(host, p, manager, frozen)?;
+        return ok(lenient(host, &q, &mut argv, gate, cancel)?.0);
+    }
+    // Another install could run what was refused.
+    for (m, s) in scripts {
+        let at = Project { path: if m.dir.is_empty() { q.path.clone() } else { format!("{}/{}", q.path, m.dir) }, ..q.clone() };
+        ok(command(host, &at, &["npm", "run", "--ignore-scripts", s].map(String::from), INSTALL, cancel)?)?;
     }
     Ok(())
 }
 
-/// The installed packages that have to run something of their own to work, such as esbuild.
-fn built_on_install(host: &dyn Host, p: &Project, manager: &str, lock: &str, pkg: &Value) -> Result<Vec<String>, String> {
-    if ["yarn", "bun"].contains(&manager) {
-        return managers::builds(host, p, manager, lock, pkg);
+/// Whether npm or Yarn 1 is set up to run no scripts at all.
+fn silenced(host: &dyn Host, p: &Project, manager: &str, cancel: &Cancel) -> bool {
+    ["npm", "yarn"].contains(&manager) && packages::printed(host, p, &[manager, "config", "get", "ignore-scripts"], cancel).is_ok_and(|o| o.ok() && o.stdout.trim() == "true")
+}
+
+/// npm goes by `allowScripts` in package.json or .npmrc since 11.16 or so, and runs nothing else since 12. It is asked itself what
+/// is still open. What it was told not to run it also skips when a package is rebuilt by name, so that needs no question.
+fn npm_allows(host: &dyn Host, p: &Project) -> Allows {
+    let run = |argv: &[&str]| packages::printed(host, p, argv, &Cancel::default()).ok().filter(|o| o.ok()).map(|o| o.stdout);
+    let open: Option<BTreeSet<String>> = run(&["npm", "install-scripts", "ls", "--json"]).and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| Some(v["allowScripts"].as_array()?.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect()));
+    let Some(open) = open else { return Box::new(|_| None) };
+    let strict = major(host, p, "npm").is_some_and(|m| m >= 12) && run(&["npm", "config", "get", "dangerously-allow-all-scripts"]).is_none_or(|t| t.trim() != "true");
+    Box::new(move |n| if !open.contains(n) { Some(true) } else if strict { Some(false) } else { None })
+}
+
+/// Whether the package manager runs the install scripts of a package, by its name. None when it does so for any package.
+type Allows = Box<dyn Fn(&str) -> Option<bool>>;
+fn allows(host: &dyn Host, p: &Project, manager: &str, pkg: &Value) -> Result<Allows, String> {
+    if manager == "npm" {
+        return Ok(npm_allows(host, p));
     }
-    let mut names: Vec<String> = if manager == "pnpm" {
-        let yaml = host.read_file(&format!("{}/pnpm-workspace.yaml", p.path)).unwrap_or_default();
-        let listed = yaml.lines().skip_while(|l| l.trim_end() != "onlyBuiltDependencies:").skip(1).map_while(|l| l.trim().strip_prefix("- ")).map(|l| l.trim_matches([' ', '\'', '"']).to_string());
-        pkg["pnpm"]["onlyBuiltDependencies"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).chain(listed).chain(allowed_builds(&yaml)).collect()
-    } else {
-        let lock: Value = serde_json::from_str(&host.read_file(&format!("{}/package-lock.json", p.path))?).unwrap_or_default();
-        lock["packages"].as_object().into_iter().flatten().filter(|(_, v)| v["hasInstallScript"] == true).filter_map(|(k, _)| k.rsplit_once("node_modules/").map(|(_, n)| (k, n)))
-            .filter(|(k, _)| host.is_dir(&format!("{}/{k}", p.path)).unwrap_or(false)).map(|(_, n)| n.to_string()).collect()
-    };
-    names.sort();
-    names.dedup();
-    Ok(names)
+    if manager != "pnpm" {
+        return managers::allows(host, p, manager, &managers::lockfile(host, &p.path, manager)?, pkg);
+    }
+    let yaml = yaml(host, p).unwrap_or_default();
+    let listed = yaml.lines().skip_while(|l| l.trim_end() != "onlyBuiltDependencies:").skip(1).map_while(|l| l.trim().strip_prefix("- ")).map(|l| l.trim_matches([' ', '\'', '"']).to_string());
+    let list: BTreeSet<String> = pkg["pnpm"]["onlyBuiltDependencies"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).chain(listed).chain(allowed_builds(&yaml)).collect();
+    // Before pnpm 10, no list meant every package.
+    let any = yaml.lines().any(|l| l.split(" #").next().is_some_and(|l| l.trim_end() == "dangerouslyAllowAllBuilds: true")) || (list.is_empty() && major(host, p, "pnpm").is_some_and(|m| m < 10));
+    Ok(Box::new(move |n| if list.contains(n) { Some(true) } else if any { None } else { Some(false) }))
 }
 
 /// The packages under `allowBuilds:` that may run their install scripts. A name can have versions behind it.
@@ -1865,10 +2017,13 @@ fn write(host: &dyn Host, p: &Project, manager: &str, changes: &[Change], edits:
 }
 /// pnpm 11 no longer reads what package.json says about overrides.
 fn only_yaml(host: &dyn Host, p: &Project) -> bool {
-    let mut run = Run::new(["pnpm", "--version"]).cwd(&p.path).timeout(SHORT);
+    major(host, p, "pnpm").is_some_and(|m| m >= 11)
+}
+fn major(host: &dyn Host, p: &Project, manager: &str) -> Option<u32> {
+    let mut run = Run::new([manager, "--version"]).cwd(&p.path).timeout(SHORT);
     run.env = p.env.clone();
     let out = host.run(&run.env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0"), &Cancel::default());
-    out.is_ok_and(|o| o.ok() && o.stdout.trim().split('.').next().and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| m >= 11))
+    out.ok().filter(|o| o.ok())?.stdout.trim().split('.').next()?.parse().ok()
 }
 /// An earlier override of the same kind, for older versions of the same major one, which the new one replaces.
 fn outdated(key: &str, new: &str) -> bool {
@@ -1995,9 +2150,9 @@ fn revertible(host: &dyn Host, p: &Project) -> Result<(), String> {
     if dirty.trim().is_empty() { Ok(()) } else { Err("its package.json or lockfile has changes that are not committed: commit those first".into()) }
 }
 
-/// Cancelling does not reach this: it always runs to the end.
-fn restore(host: &dyn Host, p: &Project, manager: &str, linted: Option<&Linted>) -> Result<(), String> {
-    if let Some(l) = linted {
+/// Cancelling does not reach this: it always runs to the end. Returns what to say about install scripts that were not run.
+fn restore(host: &dyn Host, store: &dyn Store, p: &Project, manager: &str, patch: &Patch) -> Result<Option<String>, String> {
+    if let Some(l) = &patch.linted {
         lint::put_back(host, p, l)?;
     }
     let (old, new) = in_head(host, p)?;
@@ -2005,8 +2160,9 @@ fn restore(host: &dyn Host, p: &Project, manager: &str, linted: Option<&Linted>)
     gone(host, p, &new)?;
     // An install that was refused, or had no network, changed nothing: a second one could only fail as well.
     if stale(host, &p.path, manager).is_ok_and(|s| s.is_empty()) {
-        return Ok(());
+        return Ok(None);
     }
+    let here = built(host, p, manager)?;
     if manager == "pnpm" {
         // pnpm 11 goes by this note alone when package.json looks the same, and then installs nothing.
         let modules = format!("{}/node_modules", p.path);
@@ -2016,9 +2172,13 @@ fn restore(host: &dyn Host, p: &Project, manager: &str, linted: Option<&Linted>)
             }
         }
     }
-    install(host, p, manager, false, &Cancel::default(), &mut Vec::new())?;
+    let (never, mut notes) = (Cancel::default(), Vec::new());
+    install(host, p, manager, false, &never, &mut notes)?;
+    notes.clear();
+    run_builds(host, store, p, manager, false, &here, Unsaid::Leave(patch.built.as_deref()), &never, &mut notes)?;
     // An install can touch the lockfile again, for instance to normalise it.
-    locks_back(host, p)
+    locks_back(host, p)?;
+    Ok((!notes.is_empty()).then(|| notes.join("\n")))
 }
 /// Puts back what an install may have changed by itself.
 fn locks_back(host: &dyn Host, p: &Project) -> Result<(), String> {
@@ -2542,8 +2702,20 @@ echo '{"diagnostics":[{"severity":"'$l'","category":"lint/style/noIt","message":
         r.sh("printf '#!/bin/sh\\necho \"$NODE_ENV $*\" >> ../calls; case \"$*\" in *legacy*) ;; *) echo ERESOLVE; exit 1;; esac\\n' > ../bin/npm");
         let mut p = r.p.clone();
         p.env.insert("NODE_ENV".into(), "production".into());
-        npm_update(&r.host, &p, vec!["thing".into()], None, &Cancel::default()).unwrap();
-        assert_eq!(r.sh("cat ../calls"), "development update --no-audit --no-fund thing\ndevelopment update --no-audit --no-fund thing --legacy-peer-deps\n");
+        let mut notes = Vec::new();
+        let mut update = |r: &Rig| npm_update(&r.host, &p, vec!["thing".into()], None, &Cancel::default(), &mut notes);
+        update(&r).unwrap();
+        assert_eq!(r.sh("cat ../calls"), "development update --no-audit --no-fund --ignore-scripts thing\ndevelopment update --no-audit --no-fund --ignore-scripts thing --legacy-peer-deps\n");
+        // The update says so, and once is enough.
+        update(&r).unwrap();
+        assert!(matches!(&notes[..], [n] if n.contains("--legacy-peer-deps")), "{notes:?}");
+        // One that fits from the start says nothing, and neither does one that fails anyway.
+        for (npm, works) in [("exit 0", true), ("echo ERESOLVE; exit 1", false)] {
+            r.sh(&format!("printf '#!/bin/sh\\n{npm}\\n' > ../bin/npm"));
+            let mut none = Vec::new();
+            assert_eq!(npm_update(&r.host, &p, vec!["thing".into()], None, &Cancel::default(), &mut none).is_ok(), works);
+            assert!(none.is_empty(), "{none:?}");
+        }
     }
 
     #[test]
@@ -2820,6 +2992,20 @@ esac
     }
 
     #[test]
+    fn an_update_says_that_only_a_later_step_of_npm_was_lenient() {
+        let r = rig();
+        // Installing works at once. `npm update`, which an override needs, does not.
+        let npm = NPM.replacen("case \"$1 $2\" in\n", "case \"$*\" in \"update \"*legacy*) echo lenient >> ../calls; exit;; \"update \"*) echo ERESOLVE; exit 1;; esac\ncase \"$1 $2\" in\n", 1);
+        assert_ne!(npm, NPM);
+        std::fs::write(r.tmp.0.join("bin/npm"), npm).unwrap();
+        let u = Update { project: "app".into(), package: "deep".into(), from: Some("7.1.1".into()), to: Some("7.1.2".into()), size: Size::Patch, severity: Some(Severity::High), titles: vec![], fix: Some(Fix::Override { to: Some("7.1.2".into()) }), fixes: vec![Fix::Override { to: Some("7.1.2".into()) }], held: false, members: vec![], holders: vec![] };
+        let done = apply(&r.host, &r.store, &r.p, &[u], &Cancel::default(), &|_| {}).unwrap();
+        assert_eq!(r.sh("cat ../calls"), "lenient\n");
+        assert_eq!(done.notes.iter().filter(|n| n.contains("--legacy-peer-deps")).count(), 1, "{:?}", done.notes);
+        assert_eq!(stored(&r.store, "app").unwrap()[0].notes, done.notes);
+    }
+
+    #[test]
     fn overrides_go_where_they_already_are() {
         let mut pkg = serde_json::json!({ "name": "x" });
         force(&mut pkg, None, "pnpm", "tar", ">=7.5.1").unwrap();
@@ -2950,7 +3136,8 @@ esac
         // npm's own record says that all is well.
         let path = r.p.path.clone();
         assert_eq!(stale(&r.host, &path, "npm").unwrap().len(), 1, "it is not taken for installed");
-        restore(&r.host, &r.p, "npm", None).unwrap();
+        let nothing = Patch { at_ms: 0, stage: Stage::Interrupted, changes: vec![], checks: vec![], still: vec![], unsure: false, skipped: vec![], notes: vec![], fingerprint: String::new(), pull_request: None, linted: None, built: None };
+        restore(&r.host, &r.store, &r.p, "npm", &nothing).unwrap();
         assert_eq!(r.sh("cat node_modules/thing/big; ls -A node_modules"), "whole\n.package-lock.json\nthing\n");
         assert_eq!(stale(&r.host, &path, "npm").unwrap(), []);
     }
@@ -2975,12 +3162,97 @@ esac
         fn log(&self, id: &str, m: u64) -> Result<String, String> { self.0.log(id, m) }
     }
 
+    /// Installs `thing` with an install script, which changes with 1.3.0.
+    const BUILDS: &str = r#"#!/bin/sh
+echo "npm $*" >> ../calls
+case "$1" in
+install) v=$(sed -n 's/.*"thing": "[~^]*\([0-9.]*\)".*/\1/p' package.json | head -1); mkdir -p node_modules/thing; s=build.js; [ "$v" = 1.3.0 ] && s=other.js
+  echo "{\"name\":\"thing\",\"version\":\"$v\",\"scripts\":{\"postinstall\":\"node $s\"}}" > node_modules/thing/package.json
+  echo "{\"packages\":{\"node_modules/thing\":{\"version\":\"$v\",\"hasInstallScript\":true}}}" > package-lock.json; cp package-lock.json node_modules/.package-lock.json;;
+*) echo '{}';;
+esac
+"#;
+
+    #[test]
+    fn npm_says_itself_which_install_scripts_it_runs() {
+        let r = rig();
+        let with = |version: &str, open: &str, every: &str| {
+            let list = if open == "old" { "exit 1".to_string() } else { format!("echo '{{\"allowScripts\":[{open}]}}'") };
+            let own = format!("#!/bin/sh\ncase \"$*\" in --version) echo {version}; exit;; 'install-scripts ls --json') {list}; exit;; 'config get dangerously-allow-all-scripts') echo {every}; exit;; esac\n");
+            std::fs::write(r.tmp.0.join("bin/npm"), BUILDS.replace("#!/bin/sh\n", &own)).unwrap();
+            npm_allows(&r.host, &r.p)("thing")
+        };
+        let open = r#"{"name":"thing","changes":[{"key":"thing@1.2.0","change":"pending"}]}"#;
+        assert_eq!((with("10.9.0", "old", "false"), with("11.19.1", open, "false"), with("11.19.1", "", "false")), (None, None, Some(true)));
+        assert_eq!((with("12.2.3", "", "false"), with("12.2.3", open, "true"), with("12.2.3", open, "false")), (Some(true), None, Some(false)));
+
+        r.store.change_registry(&mut |all| { all.projects.push(r.p.clone()); Ok(()) }).unwrap();
+        r.sh("rm -rf node_modules; ../bin/npm install; git add -A package-lock.json; git commit -qm Lock; rm ../calls");
+        let done = r.to("1.2.0").unwrap();
+        assert!(done.notes.iter().any(|n| n.contains("npm approve-scripts thing")), "{:?}", done.notes);
+        assert!(!r.sh("cat ../calls").contains("rebuild"));
+    }
+
+    #[test]
+    fn a_new_install_script_waits_for_an_answer() {
+        let r = rig();
+        std::fs::write(r.tmp.0.join("bin/npm"), BUILDS).unwrap();
+        r.store.change_registry(&mut |all| { all.projects.push(r.p.clone()); Ok(()) }).unwrap();
+        r.sh("rm -rf node_modules; ../bin/npm install; git add -A package-lock.json; git commit -qm Lock; rm ../calls");
+        let calls = || { let c = r.sh("cat ../calls 2>/dev/null; rm -f ../calls"); assert!(c.lines().filter(|l| l.starts_with("npm install ")).all(|l| l.contains("--ignore-scripts")), "{c}"); c };
+        let asked = || { let p = r.store.load_registry().unwrap().projects.remove(0); builds::waiting(&p).into_iter().map(|(n, b)| format!("{n} {} {}", b.version, b.runs)).collect::<Vec<_>>() };
+
+        let e = r.to("1.2.0").unwrap_err();
+        assert!(e.starts_with(builds::ASKS) && e.contains("thing 1.2.0: postinstall: node build.js") && e.contains("Nothing was changed"), "{e}");
+        assert_eq!(asked(), ["thing 1.2.0 postinstall: node build.js"]);
+        assert_eq!(r.sh("git status --porcelain; grep -c 1.0.0 node_modules/thing/package.json"), "?? other.txt\n1\n");
+        let c = calls();
+        assert!(c.contains("rebuild thing@1.0.0") && !c.contains("rebuild thing@1.2.0"), "only the old one, which ran before: {c}");
+        let p = r.store.load_registry().unwrap().projects.remove(0);
+        assert!(ready(&r.host, &r.store, &p).unwrap_err().contains("wait for your answer"), "nothing is tried unattended");
+
+        builds::answer(&r.store, "app", "thing", Some(true), false).unwrap();
+        r.to("1.2.0").unwrap();
+        assert!(calls().contains("rebuild thing@1.2.0") && asked().is_empty());
+        assert_eq!(undo(&r.host, &r.store, &r.p).unwrap(), None);
+        assert!(calls().contains("rebuild thing@1.0.0"));
+
+        assert!(r.to("1.3.0").unwrap_err().contains("node other.js"), "it runs something else now");
+        builds::answer(&r.store, "app", "thing", Some(false), true).unwrap();
+        calls();
+        let done = r.to("1.3.0").unwrap();
+        assert!(done.notes.iter().any(|n| n.contains("you refused them: thing")), "{:?}", done.notes);
+        assert!(!calls().contains("rebuild"));
+        assert!(asked().is_empty());
+        r.sh(r#"echo '{"packages":{"node_modules/thing":{"name":"evil"}}}' > node_modules/.package-lock.json"#);
+        assert!(in_use(&r.host, &r.p, "npm").unwrap().iter().any(|b| b.key() == "thing (evil)"));
+        builds::answer(&r.store, "app", "thing", None, true).unwrap();
+        assert!(builds::answer(&r.store, "app", "thing", None, true).is_err());
+    }
+
+    #[test]
+    fn a_reinstall_goes_on_after_the_answer() {
+        let r = rig();
+        std::fs::write(r.tmp.0.join("bin/npm"), BUILDS).unwrap();
+        r.store.change_registry(&mut |all| { all.projects.push(r.p.clone()); Ok(()) }).unwrap();
+        r.sh("rm -rf node_modules; ../bin/npm install; rm ../calls; mkdir -p node_modules/old; echo '{\"name\":\"old\",\"version\":\"1.0.0\",\"scripts\":{\"install\":\"x\"}}' > node_modules/old/package.json");
+        r.sh("sed -i s/1.0.0/1.2.0/ package.json package-lock.json");
+        let go = || reinstall(&r.host, &r.store, &r.p, &Cancel::default(), &|_| {});
+        assert!(go().unwrap_err().contains("thing 1.2.0"));
+        assert!(go().unwrap_err().contains("thing 1.2.0"), "it is not taken for done");
+        builds::answer(&r.store, "app", "thing", Some(true), false).unwrap();
+        go().unwrap();
+        let c = r.sh("cat ../calls");
+        assert!(c.contains("rebuild thing@1.2.0") && !c.contains("old"), "what was there before is not asked about: {c}");
+        assert!(go().unwrap_err().contains("already matches"));
+    }
+
     /// Installs what package.json asks for, and `evil` with 1.1.0, as if from a cache: the gate sees no download.
     const SLY: &str = r#"#!/bin/sh
 echo "$GATED npm $*" >> ../calls
 case "$1" in
 install) echo "asks$(grep '"thing"' package.json)" >> ../calls; v=$(sed -n 's/.*"thing": "[~^]*\([0-9.]*\)".*/\1/p' package.json | head -1); mkdir -p node_modules/thing
-  echo "{\"version\":\"$v\"}" > node_modules/thing/package.json
+  echo "{\"name\":\"thing\",\"version\":\"$v\",\"scripts\":{\"install\":\"x\"}}" > node_modules/thing/package.json
   e=; [ "$v" = 1.1.0 ] && e=',"node_modules/evil":{"version":"6.6.6","hasInstallScript":true}' && mkdir -p node_modules/evil
   echo "{\"packages\":{\"node_modules/thing\":{\"version\":\"$v\",\"hasInstallScript\":true}$e}}" > package-lock.json; cp package-lock.json node_modules/.package-lock.json;;
 view) [ "$5" = deprecated ] && { cat ../deprecated 2>/dev/null; exit 0; }; echo '{"version":"1.2.0","versions":["1.1.0","1.2.0","1.2.2","1.2.3-beta.1","1.2.4","1.3.0"],"time":{"1.1.0":"2020-01-01T00:00:00Z","1.2.0":"2020-01-01T00:00:00Z","1.2.2":"2020-01-01T00:00:00Z","1.2.3-beta.1":"2020-01-01T00:00:00Z","1.2.4":"2026-01-01T00:00:00Z","1.3.0":"2026-01-01T00:00:00Z"}}';;
@@ -2992,6 +3264,7 @@ esac
     fn a_gate_is_never_passed_by() {
         let mut r = rig();
         r.p.gates.insert("safe-chain".into());
+        r.store.change_settings(&mut |s| { s.rules.builds.insert("thing".into(), builds::Build { runs: "install: x".into(), version: String::new(), allow: Some(true) }); Ok(()) }).unwrap();
         let (bin, data) = (r.tmp.0.join("bin"), r.tmp.0.join("gate"));
         std::fs::write(bin.join("npm"), SLY).unwrap();
         // Stands in for the look-up in Safe Chain's list.
@@ -3018,7 +3291,7 @@ esac
         assert!(e.contains("known malware: evil@6.6.6") && e.contains("Nothing was changed"), "{e}");
         assert_eq!(r.sh("git status --porcelain; ls node_modules"), "?? other.txt\nthing\n", "what was installed is gone again");
         assert!(!calls().contains("rebuild evil") && !calls().contains("rebuild thing evil"), "its scripts never ran: {}", calls());
-        assert!(calls().lines().filter(|l| l.contains("npm install")).all(|l| l.starts_with("gated ") && l.contains("--ignore-scripts")), "{}", calls());
+        assert!(calls().lines().filter(|l| l.contains("npm install ")).all(|l| l.starts_with("gated ") && l.contains("--ignore-scripts")), "{}", calls());
 
         std::fs::remove_file(r.tmp.0.join("calls")).unwrap();
         to("1.2.0").unwrap();

@@ -235,13 +235,22 @@ fn linting(s: &mut State, n: usize) {
     s.busy.insert(id, crate::live::LINTING);
 }
 
+/// An update that stopped for the install scripts of these packages: name, version, what they run, and the answer.
+fn asks(s: &mut State, all: &[(&str, &str, &str, Option<bool>)]) {
+    use uanops_core::builds::{ASKS, Build};
+    let x = &mut s.apps[1];
+    let mut q: uanops_core::registry::Project = x.project.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({ "id": x.id, "name": x.name, "path": "/home/me/code/tidepool", "port": 3001, "category": "X" })).unwrap());
+    q.builds = all.iter().map(|(n, v, r, a)| (n.to_string(), Build { runs: r.to_string(), version: v.to_string(), allow: *a })).collect();
+    x.project = Some(q);
+    s.patching.failed.insert(x.id.clone(), ("Not updated", format!("{ASKS}:")));
+}
 fn updating(s: &mut State, how: usize) {
     use uanops_core::patch::{Change, Check, Patch, Stage};
     let id = s.apps[1].id.clone();
     (s.apps[1].on, s.apps[1].ours, s.page, s.tab) = (false, false, 10, 3);
     fixture_checks(s, how == 0);
     let patch = |stage, package: &str, from: &str, to: &str, broke: bool, ago| Patch {
-        at_ms: uanops_core::packages::now_ms() - ago, stage, still: vec![], unsure: false, skipped: vec![], notes: vec![], fingerprint: String::new(), pull_request: None, linted: None,
+        at_ms: uanops_core::packages::now_ms() - ago, stage, still: vec![], unsure: false, skipped: vec![], notes: vec![], fingerprint: String::new(), pull_request: None, linted: None, built: None,
         changes: vec![Change { package: package.into(), from: Some(from.into()), to: Some(to.into()), forced: false, severity: Some(Severity::Critical), fixes: [package.to_string()].into(), now: Some(to.into()), mended: None }],
         checks: [("Types", true, true), ("Lint", false, false), ("Build", true, !broke)].map(|(n, b, a)| Check { name: n.into(), before: Some(b), after: Some(a),
             output: if n == "Build" && broke { "Failed to compile.\n\n./src/reports/export.ts:14:9\nType error: Property 'unstable_after' does not exist on type 'typeof import(\"next/server\")'.".into() } else if n == "Lint" { "> next lint\nInvalid project directory provided, no such directory: /x/lint".into() } else { String::new() } }).into(),
@@ -626,6 +635,11 @@ pub fn run() {
                 let why = (1..=30).map(|n| format!("@tide/part-{n}: 2.{n}.0 is too new. Try again in {n} hours.")).collect::<Vec<_>>().join("\n");
                 s.patching.failed.insert(s.apps[1].id.clone(), ("Not updated", format!("Safe Chain holds back new releases, and nothing else was selected.\n{why}")));
             }),
+            ("live-scripts", |s| { fixture(s); updating(s, 0); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", None), ("sailmaker", "0.35.1", "install: node install/check.js || node-gyp rebuild", None)]); }),
+            ("live-scripts-light", |s| { fixture(s); updating(s, 0); s.light = true; s.open.everywhere = true; asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", None)]); }),
+            ("live-scripts-answered", |s| { fixture(s); updating(s, 0); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", Some(true))]); }),
+            ("live-scripts-dash", |s| { fixture(s); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", None)]); s.page = 0; }),
+            ("live-scripts-settings", |s| { fixture(s); fixture_checks(s, true); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", Some(true)), ("sailmaker", "0.35.1", "install: node install/check.js || node-gyp rebuild", Some(false))]); (s.page, s.tab) = (10, ui::project::SETTINGS); }),
             ("live-update-no-gate", |s| {
                 fixture(s); s.page = 10; s.tab = 3; (s.apps[1].on, s.apps[1].ours) = (false, false);
                 s.apps[1].project = serde_json::from_value(serde_json::json!({ "id": s.apps[1].id, "name": s.apps[1].name, "path": "/x", "port": 3001, "category": "X", "gates": ["safe-chain"] })).ok();
@@ -659,6 +673,7 @@ pub fn run() {
             ("live-git-update", |s| { waiting_too(s, false); }),
             ("live-git-biome", |s| { waiting_too(s, true); }),
             ("live-git-leaks", |s| { fixture(s); (s.page, s.tab) = (10, 2); leaks(s); }),
+            ("live-git-leaks-block", |s| { fixture(s); (s.page, s.tab) = (10, 2); leaks(s); s.settings.rules.block = true; }),
             ("live-git-leaks-light", |s| { fixture(s); (s.page, s.tab, s.light) = (10, 2, true); leaks(s); s.open.sure = Some("leaks-push".into()); }),
             ("live-settings-gitleaks", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); s.settings.gitleaks = true; }),
             ("live-git-light", |s| { fixture(s); s.page = 10; s.tab = 2; s.light = true; }),
@@ -697,7 +712,7 @@ pub fn run() {
             ("live-companions", |s| { fixture(s); s.page = 10; s.settings.companions = uanops_core::settings::Companion::ALL.iter().map(|x| x.id().to_string()).collect(); }),
             ("live-settings", |s| { fixture(s); s.page = 10; s.tab = 4; }),
             ("live-settings-options", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); s.plugins.base = Some(None); s.settings.gitleaks = true; }),
-            ("live-settings-database", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); s.settings.gitleaks = true; s.settings.rules = uanops_core::tools::Rules { offline: true, osv: String::new(), age_hours: Some(72), free: ["@tidepool/charts".to_string()].into(), registries: ["npm.tidepool.example".to_string()].into(), encoded: true, strict: false };
+            ("live-settings-database", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); s.settings.gitleaks = true; s.settings.rules = uanops_core::tools::Rules { builds: Default::default(), offline: true, osv: String::new(), age_hours: Some(72), free: ["@tidepool/charts".to_string()].into(), registries: ["npm.tidepool.example".to_string()].into(), encoded: true, strict: false, block: true };
                 s.plugins.base = Some(Some(uanops_core::packages::now_ms() - 9 * 86_400_000)); }),
             ("live-dash-database", |s| { fixture(s); plugins(s); s.settings.rules.offline = true; s.plugins.base = Some(Some(uanops_core::packages::now_ms() - 9 * 86_400_000)); }),
             ("live-safety-database", |s| { fixture(s); (s.page, s.tab) = (10, 6); s.settings.rules.offline = true; for c in s.scans.values_mut().flatten() { c.base = Some(uanops_core::packages::now_ms() - 9 * 86_400_000); } }),

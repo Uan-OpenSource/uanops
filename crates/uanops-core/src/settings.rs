@@ -187,6 +187,8 @@ pub enum Change {
     Registries(BTreeSet<String>),
     Encoded(bool),
     Strict(bool),
+    /// Whether nothing is pushed over a find of Gitleaks, whatever anyone says.
+    Block(bool),
     Ports(Ranges),
     Light(bool),
     /// Its address; empty for none.
@@ -234,6 +236,7 @@ impl Settings {
             Change::Registries(all) => self.rules.registries = all.clone(),
             Change::Encoded(on) => self.rules.encoded = *on,
             Change::Strict(on) => self.rules.strict = *on,
+            Change::Block(on) => self.rules.block = *on,
             Change::Ports(all) if all.iter().any(|(from, to)| *from < 1024 || from > to) => return Err(RANGE.into()),
             Change::Ports(all) => self.ports = all.clone(),
             Change::Light(on) => self.light = *on,
@@ -292,7 +295,7 @@ pub fn listed(text: &str) -> BTreeSet<String> {
 }
 
 /// The names commands use, with what each can be.
-pub const NAMES: [(&str, &str); 26] = [
+pub const NAMES: [(&str, &str); 27] = [
     ("status-check", "10s, 30s, 1m or 5m between looks at ports and git"),
     ("reuse-scans", "1h, 6h or 24h that a scan is good for"),
     ("scan-every", "never, 6h or 24h between scans UanOps makes by itself; see `schedule`"),
@@ -314,6 +317,7 @@ pub const NAMES: [(&str, &str); 26] = [
     ("safe-chain-registries", "off, or your own npm registries to watch, separated by commas"),
     ("gitleaks-encoded", "on or off, for looking inside encoded text such as Base64"),
     ("gitleaks-strict", "on or off, for also reporting lines marked `gitleaks:allow`"),
+    ("gitleaks-block", "on or off, for never pushing with a finding; needs `gitleaks`"),
     ("theme", "dark or light"),
     ("webhook", "off, or the address alerts are sent to; `-` reads it from standard input"),
     ("alert-crashes", "on or off, for a server that ended by itself or did not start"),
@@ -348,6 +352,7 @@ impl Change {
             "safe-chain-registries" => Change::Registries(if value == "off" { BTreeSet::new() } else { listed(value) }),
             "gitleaks-encoded" => Change::Encoded(on()?),
             "gitleaks-strict" => Change::Strict(on()?),
+            "gitleaks-block" => Change::Block(on()?),
             "ports" => Change::Ports(if value == "off" { Ranges::new() } else { ranges(value)? }),
             "webhook" => Change::Webhook(if value == "off" { String::new() } else { value.trim().into() }),
             "alert-crashes" => Change::AlertCrashes(on()?),
@@ -385,6 +390,7 @@ impl Change {
             Change::Registries(all) => return Some((Area::Security, format!("Set Safe Chain to watch {} of your own", if all.len() == 1 { "1 registry".into() } else { format!("{} registries", all.len()) }))),
             Change::Encoded(x) => return Some((Area::Security, format!("Turned looking inside encoded text {}", on(*x)))),
             Change::Strict(x) => return Some((Area::Security, format!("Turned reporting lines marked as allowed {}", on(*x)))),
+            Change::Block(x) => return Some((Area::Security, format!("Turned never pushing with a finding {}", on(*x)))),
             Change::Ports(all) if all.is_empty() => "Set new projects to get the next free port".into(),
             Change::Ports(all) => format!("Set the ports for new projects to {}", span(all)),
             Change::Webhook(u) if u.is_empty() => "Removed the webhook".into(),

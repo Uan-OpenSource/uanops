@@ -426,28 +426,26 @@ pub(crate) fn quietly(manager: &str, lock: &str) -> &'static str {
     if manager == "yarn" && berry(lock) { "--mode=skip-build" } else { "--ignore-scripts" }
 }
 
-/// The installed packages whose own install scripts would have run. Yarn 2 and newer and Bun do not trust every package.
-pub(crate) fn builds(host: &dyn Host, p: &Project, manager: &str, lock: &str, pkg: &Value) -> Result<Vec<String>, String> {
-    let named: BTreeSet<String> = installed(host, &p.path)?.into_iter().filter(|x| x.2).map(|x| x.0).collect();
-    if named.is_empty() {
-        return Ok(Vec::new());
-    }
+/// Whether the project lets a package run its install script, or None when it does not say.
+pub type Allows = Box<dyn Fn(&str) -> Option<bool>>;
+
+/// As [`crate::patch::allows`]. Yarn 2 and newer and Bun do not trust every package.
+pub(crate) fn allows(host: &dyn Host, p: &Project, manager: &str, lock: &str, pkg: &Value) -> Result<Allows, String> {
     let run = |argv: &[&str]| printed(host, p, argv, &Cancel::default());
-    let trusted: Box<dyn Fn(&str) -> bool> = if manager == "bun" {
+    if manager == "bun" {
         let own: Option<BTreeSet<String>> = pkg["trustedDependencies"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(String::from)).collect());
         let list = match own {
             Some(l) => l,
             None => run(&["bun", "pm", "default-trusted"])?.stdout.lines().filter_map(|l| l.trim().strip_prefix("- ")).map(String::from).collect(),
         };
-        Box::new(move |n| list.contains(n))
-    } else if berry(lock) {
-        let every = run(&["yarn", "config", "get", "enableScripts"])?.stdout.lines().any(|l| l.trim() == "true");
-        let said = pkg["dependenciesMeta"].clone();
-        Box::new(move |n| said[n]["built"].as_bool().unwrap_or(every))
-    } else {
-        Box::new(|_| true)
-    };
-    Ok(named.into_iter().filter(|n| trusted(n)).collect())
+        return Ok(Box::new(move |n| Some(list.contains(n))));
+    }
+    if !berry(lock) {
+        return Ok(Box::new(|_| None));
+    }
+    let every = run(&["yarn", "config", "get", "enableScripts"])?.stdout.lines().any(|l| l.trim() == "true");
+    let said = pkg["dependenciesMeta"].clone();
+    Ok(Box::new(move |n| said[n]["built"].as_bool().or((!every).then_some(false))))
 }
 
 /// How old a version has to be before Yarn takes it, in ms, and the packages this is not asked of.

@@ -254,7 +254,7 @@ fn progress(s: &State, x: &App, now: &str, p: &Pal) -> El {
 }
 
 /// As much of a list as fits above the table; the rest scrolls. Half a row at the end shows that there is more.
-fn some(key: &str, rows: f32, list: El) -> El {
+pub(super) fn some(key: &str, rows: f32, list: El) -> El {
     col().key(key.to_string()).max_h(34.0 * rows).min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false }).child(list)
 }
 
@@ -264,6 +264,9 @@ pub(super) fn outcome(s: &State, x: &App, p: &Pal) -> Option<El> {
         return Some(progress(s, x, step, p));
     }
     let Some(done) = s.patching.waiting(&x.id) else {
+        if let Some(ask) = super::builds::question(s, x, p) {
+            return Some(ask);
+        }
         let id = x.id.clone();
         if let Some(r) = s.patching.reinstalled.get(&x.id) {
             return Some(reinstalled(r, id, p));

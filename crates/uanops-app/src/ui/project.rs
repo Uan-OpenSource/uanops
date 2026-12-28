@@ -44,6 +44,8 @@ pub struct Page {
     /// Instead of the default message of an update, and whether to leave out the list below it.
     pub wording: TextEdit,
     pub plain: bool,
+    /// Whether an answer about an install script goes for all projects.
+    pub everywhere: bool,
     pub branch: TextEdit,
     pub health: TextEdit,
     /// The name and the command of a check of one's own.

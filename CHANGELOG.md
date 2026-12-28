@@ -2,10 +2,17 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
-## Next
+## 0.1.30 - 2026-12-28
+
+### Added
+- **Never push with a finding**, an option for Gitleaks. It takes away **Push anyway**, for every push from UanOps, and the **Git** tab says how to allow a false alarm.
+- UanOps asks before a package runs a command on your computer. Updates are installed with install scripts switched off, with npm, pnpm, Yarn and Bun, and a script that is new to a project waits for **Allow** or **Refuse**. Before, npm and Yarn 1 ran them all, and undo cannot take back what they do. What your project already allows in its own settings still runs. Your answers are in the project's **Settings**, and `uanops patches scripts` does the same as a command.
 
 ### Changed
 - The README, the manual and the pages about security and contributing are up to date with the first public version. The manual says which keys to press on a Mac.
+
+### Fixed
+- An update now also says that it was installed with `--legacy-peer-deps` when npm needed that only while applying an override.
 
 ## 0.1.29 - 2026-12-27
 

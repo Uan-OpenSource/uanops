@@ -12,10 +12,10 @@ ADVISORY = {'id': 1, 'url': 'https://github.com/advisories/GHSA-gull-gull-gull',
             'vulnerable_versions': '<1.0.1', 'cwe': [], 'cvss': {'score': 7.5, 'vectorString': None}}
 
 
-def tarball(name, version, code):
+def tarball(name, version, code, script=None):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode='w') as t:
-        for path, text in (('package.json', json.dumps({'name': name, 'version': version, 'main': 'index.js'})), ('index.js', code)):
+        for path, text in (('package.json', json.dumps({'name': name, 'version': version, 'main': 'index.js'} | ({'scripts': {'postinstall': 'node install.js'}} if script else {}))), ('index.js', code), ('install.js', script or '')):
             info = tarfile.TarInfo(f'package/{path}')
             info.size = len(text)
             t.addfile(info, io.BytesIO(text.encode()))
@@ -25,7 +25,7 @@ def tarball(name, version, code):
 class Registry:
     def __init__(self):
         self.files = {f'/{n}/-/{n}-{v}.tgz': tarball(n, v, code) for n, all in PACKAGES.items() for v, code in all.items()}
-        self.asked, self.broken = [], set()
+        self.asked, self.broken, self.scripts = [], set(), set()
         self.gates = {}  # A file that waits, by path, until the test lets it go.
         registry = self
 
@@ -78,7 +78,15 @@ class Registry:
             path = f'/{name}/-/{name}-{v}.tgz'
             sha = base64.b64encode(hashlib.sha512(self.files[path]).digest()).decode()
             versions[v] = {'name': name, 'version': v, 'main': 'index.js', 'dist': {'tarball': self.url + path, 'integrity': f'sha512-{sha}'}}
+            if path in self.scripts:
+                versions[v] |= {'hasInstallScript': True, 'scripts': {'postinstall': 'node install.js'}}
         return {'name': name, 'dist-tags': {'latest': list(versions)[-1]}, 'versions': versions, 'time': {v: '2020-01-01T00:00:00.000Z' for v in versions}}
+
+    def scripted(self, name, version, note):
+        """Gives a version an install script that writes down in a file each time it runs."""
+        path = f'/{name}/-/{name}-{version}.tgz'
+        self.files[path] = tarball(name, version, PACKAGES[name][version], f"require('fs').appendFileSync({json.dumps(str(note))}, '{name}\\n')\n")
+        self.scripts.add(path)
 
     def hold(self, name, version):
         """The file of a version is not sent before the returned event is set."""

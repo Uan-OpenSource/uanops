@@ -92,7 +92,8 @@ fn options(s: &State, p: &Pal) -> El {
     if now.gitleaks {
         out = out.child(part("Gitleaks"))
             .child(item("Look inside encoded text", "Finds keys hidden in Base64 and the like. It takes longer and can bring more false alarms.", switch("encoded", "Look inside encoded text", r.encoded, Change::Encoded(!r.encoded), p), p))
-            .child(item("Report allowed lines too", "Lines marked gitleaks:allow are skipped unless this is on.", switch("strict", "Report allowed lines too", r.strict, Change::Strict(!r.strict), p), p));
+            .child(item("Report allowed lines too", "Lines marked gitleaks:allow are skipped unless this is on.", switch("strict", "Report allowed lines too", r.strict, Change::Strict(!r.strict), p), p))
+            .child(item("Never push with a finding", "Takes away Push anyway. A false alarm then has to be allowed in the project itself.", switch("block", "Never push with a finding", r.block, Change::Block(!r.block), p), p));
     }
     out
 }

@@ -12,6 +12,7 @@ pub fn program() -> Result<std::path::PathBuf, String> {
 pub mod add;
 pub mod agent;
 pub mod browser;
+pub mod builds;
 pub mod control;
 #[cfg(target_os = "linux")]
 pub mod desktop;

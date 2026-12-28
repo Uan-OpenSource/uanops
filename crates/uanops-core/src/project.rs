@@ -225,10 +225,11 @@ pub enum Pushed {
     Held(Vec<Leak>),
 }
 /// Pushes, once Gitleaks has looked if it is turned on. `seen` are the finds, by [`Leak::id`], that the person was shown and
-/// lets through; any other still holds the push.
+/// lets through; any other still holds the push, and all do when Settings says so.
 pub fn push(host: &dyn Host, store: &dyn Store, p: &Project, seen: &[String]) -> Result<Pushed, String> {
     let done = leaks::before_push(host, store, p).and_then(|found| {
-        if found.iter().any(|l| !seen.contains(&l.id)) {
+        let block = store.load_settings()?.rules.block;
+        if found.iter().any(|l| block || !seen.contains(&l.id)) {
             return Ok((Pushed::Held(found.clone()), found));
         }
         perform(host, p, &Task::Push).map(|()| (Pushed::Done, found))

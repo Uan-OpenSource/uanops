@@ -325,6 +325,10 @@ fn get_project(d: &Desk, args: &Args, cancel: &Cancel) -> Told {
         }
         None => todo.push("It was never scanned, so updates and vulnerabilities are not known.".into()),
     }
+    let asks = crate::builds::waiting(&p);
+    if !asks.is_empty() {
+        todo.push(format!("Install scripts of packages wait for the person's answer in UanOps, on the Packages tab: {}. Only the person can allow them.", asks.iter().map(|(n, b)| format!("{n} {} ({})", b.version, b.runs)).collect::<Vec<_>>().join(", ")));
+    }
     match lint::look(host.as_ref(), &p, None, cancel) {
         Ok(Some(l)) if l.count(lint::Level::Error) > 0 => todo.push(format!("Lint finds {}. get_lint shows them.", l.told())),
         Err(e) => todo.push(format!("Lint could not be run: {e}")),

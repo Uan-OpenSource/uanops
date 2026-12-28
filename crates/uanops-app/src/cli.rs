@@ -1,5 +1,6 @@
 //! Command line verbs. Until the daemon exists these open the data folder directly.
 use crate::AGENT;
+use uanops_core::builds;
 use uanops_core::leaks;
 use uanops_core::add;
 use uanops_core::control::{self, Action, Setting};
@@ -58,6 +59,8 @@ pub const USAGE: &str = "usage: uanops <command>
   patches overrides <id> [--rule <rule>] [--yes] [--json]
                                               has CVE Lite fix the overrides it can, then installs and checks like an
                                               update; without --yes it only shows what it would do
+  patches scripts <id> [--allow|--refuse|--forget <package>] [--all-projects] [--json]
+                                              the install scripts of packages that wait for your answer, and your answers
   patches lint <id> [--like <project>] [--yes] [--json]
                                               sets up Biome where the lint script cannot run, with the settings of
                                               another project or its own; without --yes it only says what is wrong
@@ -506,7 +509,7 @@ pub fn settings(args: &[String]) -> Result<(), Fail> {
             // One for each name, in the same order.
             let now: [String; NAMES.len()] = [time(s.status_secs), format!("{}h", s.reuse_hours), if s.scan_hours == 0 { "never".into() } else { format!("{}h", s.scan_hours) }, format!("{}h", s.hour), if s.ports.is_empty() { "off".into() } else { uanops_core::settings::span(&s.ports) }, s.editor.command().into(),
                 s.terminal.id().into(), on(s.companions.contains("claude-desktop")), on(s.companions.contains("orca")), on(s.companions.contains("hermes")), on(s.vercel), on(!s.off.contains("cve-lite")), on(s.new_gates.contains("safe-chain")), on(s.gitleaks),
-                on(s.rules.offline), if s.rules.osv.is_empty() { "off".into() } else { s.rules.osv.clone() }, s.rules.age_hours.map_or("own".into(), |h| format!("{h}h")), set(&s.rules.free), set(&s.rules.registries), on(s.rules.encoded), on(s.rules.strict), if s.light { "light" } else { "dark" }.into(),
+                on(s.rules.offline), if s.rules.osv.is_empty() { "off".into() } else { s.rules.osv.clone() }, s.rules.age_hours.map_or("own".into(), |h| format!("{h}h")), set(&s.rules.free), set(&s.rules.registries), on(s.rules.encoded), on(s.rules.strict), on(s.rules.block), if s.light { "light" } else { "dark" }.into(),
                 if s.webhook.url.is_empty() { "off".into() } else { s.webhook.host().to_string() }, on(s.webhook.crashes), on(s.webhook.critical), on(s.summary)];
             for ((name, says), now) in NAMES.iter().zip(now) {
                 println!("{name:<20} {now:<18} {says}");
@@ -1085,6 +1088,45 @@ fn patch_one(verb: &str, args: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// `patches scripts <id> ...`
+fn scripts(args: &[String]) -> Result<(), Fail> {
+    let (mut said, mut everywhere, mut json, mut ids, mut it) = (Vec::new(), false, false, Vec::new(), args.iter());
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--allow" | "--refuse" | "--forget" => {
+                let name = it.next().ok_or(Fail::Usage(format!("{a} needs the name of a package")))?;
+                said.push((name, match a.as_str() { "--allow" => Some(true), "--refuse" => Some(false), _ => None }));
+            }
+            "--all-projects" => everywhere = true,
+            "--json" => json = true,
+            f if f.starts_with('-') => return Err(Fail::Usage(format!("unknown option {f}"))),
+            id => ids.push(id),
+        }
+    }
+    let [id] = ids[..] else { return Err(Fail::Usage("expected `patches scripts <id>`".into())) };
+    let store = JsonStore::new(data_dir()?);
+    let find = || Ok::<_, String>(store.load_registry()?.projects.into_iter().find(|p| p.id == id).ok_or(format!("no project `{id}`; `projects list` shows them all"))?.builds);
+    find()?;
+    for (name, allow) in said {
+        builds::answer(&store, id, name, allow, everywhere)?;
+    }
+    let (own, all) = (find()?, store.load_settings()?.rules.builds);
+    if json {
+        println!("{}", json!({ "project": own, "all_projects": all }));
+        return Ok(());
+    }
+    if own.is_empty() && all.is_empty() {
+        println!("No install script was asked about.");
+    }
+    for (list, whose) in [(&own, ""), (&all, ", in all projects")] {
+        for (name, b) in list {
+            let word = match b.allow { None => "Waits for your answer", Some(true) => "Allowed", Some(false) => "Refused" };
+            println!("{name} {}\n  {word}{whose}\n  {}", b.version, b.runs);
+        }
+    }
+    Ok(())
+}
+
 /// `patches lint <id> ...`
 fn lint(args: &[String]) -> Result<(), Fail> {
     let (mut like, mut rule, mut again, mut yes, mut json, mut ids, mut it) = (None, None, false, false, false, Vec::new(), args.iter());
@@ -1205,6 +1247,9 @@ pub fn patches(args: &[String]) -> Result<(), Fail> {
     if args.first().is_some_and(|a| a == "lint") {
         return lint(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "scripts") {
+        return scripts(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "overrides") {
         return overrides(&args[1..]);
     }
@@ -1224,7 +1269,7 @@ pub fn patches(args: &[String]) -> Result<(), Fail> {
         }
     }
     let Some((verb @ ("scan" | "list"), ids)) = words.split_first().map(|(v, i)| (*v, i)) else {
-        return Err(Fail::Usage("expected `patches scan|list|apply|overrides|lint|undo|commit|commit-all|pr|history|reinstall`".into()));
+        return Err(Fail::Usage("expected `patches scan|list|apply|scripts|overrides|lint|undo|commit|commit-all|pr|history|reinstall`".into()));
     };
     let store = JsonStore::new(data_dir()?);
     let mut projects = store.load_registry()?.projects;

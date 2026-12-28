@@ -108,11 +108,13 @@ CVE Lite is optional. Turn it off in **Settings**, or do not install it. Its but
 
 ## Gitleaks
 
-Gitleaks looks for passwords and keys in your commits before UanOps pushes them. It is off until you turn it on in [Settings](settings.md), and it sends nothing anywhere. **Tool options** in Settings has it look inside encoded text, or report lines marked `gitleaks:allow` too. See [Git](git.md).
+Gitleaks looks for passwords and keys in your commits before UanOps pushes them. It is off until you turn it on in [Settings](settings.md), and it sends nothing anywhere. **Tool options** in Settings has it look inside encoded text, report lines marked `gitleaks:allow` too, or never push with a finding. See [Git](git.md).
 
 ## Safe Chain
 
 Aikido Safe Chain checks what is installed. It refuses known malware, and versions younger than 48 hours unless you choose another time in **Settings**, under **Tool options**. Turn it on in a project's **Settings**, or for all projects on the **Security** screen. While it is on, UanOps installs nothing without it: if it is not installed yet, **Packages** offers **Install Safe Chain** in place of the update.
+
+Whether Safe Chain is on or not, a package's own install command only runs when you allow it. See [Updates](updates.md).
 
 ## A clean result
 

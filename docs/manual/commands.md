@@ -28,6 +28,7 @@ uanops patches commit <project>
 uanops patches undo <project>
 uanops patches overrides <project>
 uanops patches lint <project>
+uanops patches scripts <project>
 uanops tools run gitleaks <project>
 uanops tools log cve-lite <project>
 uanops tools updates
@@ -36,7 +37,7 @@ uanops tools database update
 uanops tools report <project> html > report.html
 ```
 
-`patches commit-all` commits every finished update, and `patches overrides` fixes the overrides that can be fixed without you choosing something. `patches lint` sets up Biome where the lint script cannot run. They only show what they would do until you add `--yes`. `tools run gitleaks` looks for secrets in the commits that are not pushed yet, and with `--all` in every commit. `tools database` says how old CVE Lite's own database is; add `--host wsl:<distro>` for projects in WSL. `tools report` also writes `sarif`, `cyclonedx` and `spdx`.
+`patches commit-all` commits every finished update, and `patches overrides` fixes the overrides that can be fixed without you choosing something. `patches lint` sets up Biome where the lint script cannot run. They only show what they would do until you add `--yes`. `patches scripts` lists the install scripts that wait for an answer or have one. Add `--allow`, `--refuse` or `--forget` and the package, and `--all-projects` if it holds everywhere. `tools run gitleaks` looks for secrets in the commits that are not pushed yet, and with `--all` in every commit. `tools database` says how old CVE Lite's own database is; add `--host wsl:<distro>` for projects in WSL. `tools report` also writes `sarif`, `cyclonedx` and `spdx`.
 
 `projects set <project> hold <package>` leaves a package out of updates, and `release` instead of `hold` takes it back in.
 

@@ -155,6 +155,17 @@ fn jobs(s: &State, p: &Pal) -> Vec<Job> {
         let who: Vec<&str> = all.iter().map(|&i| s.apps[i].name.as_str()).collect();
         add(0, all.len(), "Unreachable", p.bad, names(&who), why.into(), "Open", if all.len() == 1 { Box::new(open(all[0], 0)) } else { Box::new(show_only("Unreachable", &all)) });
     }
+    // The same package can ask in many projects, and one answer can do for all.
+    let mut asks: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+    for (i, x) in s.apps.iter().enumerate() {
+        for (name, _) in x.project.iter().flat_map(uanops_core::builds::waiting) {
+            asks.entry(name).or_default().push(i);
+        }
+    }
+    for (name, all) in asks {
+        let who: Vec<&str> = all.iter().map(|&i| s.apps[i].name.as_str()).collect();
+        add(2, all.len(), "Answer", p.warn, format!("May {name} run its install script?"), format!("An update of {} waits for it", names(&who)), "Review", Box::new(open(all[0], project::PACKAGES)));
+    }
     // An update that waits comes before what is only outdated: the rest could hide it for weeks.
     if let [(i, w)] = ready[..] {
         let packages: Vec<&str> = w.changes.iter().map(|c| c.package.as_str()).collect();

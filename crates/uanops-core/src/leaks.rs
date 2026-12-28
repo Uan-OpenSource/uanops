@@ -387,6 +387,26 @@ echo "[${out#,}]"
         }
 
         #[test]
+        fn nothing_passes_a_find_when_settings_say_so() {
+            let r = rig();
+            for name in ["gitleaks", "gitleaks-block"] {
+                change(&r.store, &Change::parse(name, "on").unwrap()).unwrap();
+            }
+            assert!(r.push(&[]).unwrap_err().contains("not installed"));
+            r.fake();
+            r.commit("password hunter2");
+            let Ok(Pushed::Held(found)) = r.push(&[]) else { panic!() };
+            let seen: Vec<String> = found.iter().map(|l| l.id.clone()).collect();
+            assert_eq!((r.push(&seen), r.there()), (Ok(Pushed::Held(found)), String::new()));
+            r.sh("sed -i s/hunter2/gone/ a.txt; git commit -qa --amend -m clean");
+            assert_eq!(r.push(&[]), Ok(Pushed::Done));
+            // It says nothing about pushes that Gitleaks does not look at.
+            change(&r.store, &Change::Leaks(false)).unwrap();
+            r.commit("password hunter2");
+            assert_eq!(r.push(&[]), Ok(Pushed::Done));
+        }
+
+        #[test]
         fn one_that_sees_nothing_holds_the_push() {
             let r = rig();
             change(&r.store, &Change::Leaks(true)).unwrap();
@@ -421,6 +441,14 @@ echo "[${out#,}]"
                 assert!(!serde_json::to_string(&l).unwrap().contains(&key));
             }
             assert!(!r.store.events().iter().any(|e| format!("{e:?}").contains(&key)));
+            // The way that is left when nothing can be let through.
+            for name in ["gitleaks-block", "gitleaks-strict"] {
+                change(&r.store, &Change::parse(name, "on").unwrap()).unwrap();
+            }
+            let Ok(Pushed::Held(l)) = r.push(&[]) else { panic!() };
+            assert!(matches!(r.push(&[l[0].id.clone()]), Ok(Pushed::Held(_))));
+            std::fs::write(r.tmp.0.join("app/.gitleaksignore"), l.iter().map(|l| l.id.clone() + "\n").collect::<String>()).unwrap();
+            assert_eq!(r.push(&[]), Ok(Pushed::Done));
         }
     }
 }

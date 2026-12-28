@@ -280,13 +280,61 @@ echo "[${out#,}]"
 """
 
 
-def leaks(r, a, d, at):
-    """A secret in a commit holds the push until it is let through on purpose."""
+def fake_gitleaks(r):
     tool = r.kept / 'tools/gitleaks'
     (tool / '8.30.1').mkdir(parents=True)
     (tool / '8.30.1/gitleaks').write_text(FAKE_GITLEAKS)
     (tool / '8.30.1/gitleaks').chmod(0o755)
     (tool / 'current').write_text('8.30.1')
+
+
+def blocked(r):
+    """With "Never push with a finding", an update committed by command is not pushed along with a secret."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    remote = r.folder / 'remote.git'
+    r.sh('git', 'init', '-q', '--bare', remote)
+    r.git(d, 'remote', 'add', 'origin', remote)
+    r.git(d, 'push', '-qu', 'origin', 'main')
+    at, head = (lambda: r.git(remote, 'rev-parse', 'main')), (lambda: r.git(d, 'rev-parse', 'HEAD'))
+    fake_gitleaks(r)
+    for name in ('gitleaks', 'gitleaks-block'):
+        r.uanops('settings', 'set', name, 'on')
+    listed = {l.split()[0]: l.split()[1] for l in r.uanops('settings', 'list').splitlines() if l.startswith('gitleaks')}
+    r.check('both are on', (listed['gitleaks'], listed['gitleaks-block']) == ('on', 'on'), listed)
+    (d / 'key.txt').write_text('hunter2-is-the-password\n')
+    r.git(d, 'add', '-A')
+    r.git(d, 'commit', '-qm', 'Key')
+    r.uanops('patches', 'scan', 'tidepool')
+    r.uanops('patches', 'apply', 'tidepool', 'gull')
+    before, mine = at(), head()
+    push = lambda: subprocess.run([r.binary, 'patches', 'commit-all', 'tidepool', '--push', '--yes'], env=r.env, cwd=r.data.parent, capture_output=True, text=True, timeout=90)
+    p = push()
+    said = p.stdout + p.stderr
+    r.check('the command fails and says why', p.returncode != 0 and 'key.txt:1' in said, said)
+    r.check('without the secret', 'hunter2' not in said, said)
+    r.check('the update is committed', head() != mine and r.git(d, 'status', '--porcelain') == '')
+    r.check('and nothing is pushed', at() == before)
+
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-2')
+    a.see('2 commits to push')
+    a.tap('push')
+    a.see('there is no Push anyway')
+    r.check('nor from the window', at() == before and not a.has('leaks-push'))
+    # Out of the commit itself, and the push goes through.
+    r.git(d, 'reset', '-q', '--soft', 'origin/main')
+    (d / 'key.txt').unlink()
+    r.git(d, 'add', '-A')
+    r.git(d, 'commit', '-qm', 'Without it')
+    a.tap('push')
+    r.until('a clean commit is pushed', lambda: at() == head())
+
+
+def leaks(r, a, d, at):
+    """A secret in a commit holds the push until it is let through on purpose."""
+    fake_gitleaks(r)
     a.tap('nav-7')
     a.tap('gitleaks')
     r.until('Gitleaks is on', lambda: a.ticked('gitleaks')[1])
@@ -304,6 +352,25 @@ def leaks(r, a, d, at):
     a.picture('leaks')
     r.check('nothing is pushed', at() == before)
     r.check('the secret itself is not shown', not any('hunter2' in str(e) for e in a.all()))
+
+    # With no way past it.
+    a.tap('leaks-again')
+    a.tap('nav-7')
+    a.tap('block')
+    r.until('nothing may pass now', lambda: a.ticked('block')[1])
+    a.find('tidepool')
+    a.tap('tab-2')
+    a.see('there is no Push anyway')
+    r.check('it is not offered', not a.has('leaks-push') and a.has('cp-leak-ids'))
+    a.picture('leaks-block')
+    a.tap('push')
+    a.see('Gitleaks found 1 possible secret')
+    r.check('a push is held still', at() == before)
+    a.tap('leaks-settings')
+    a.tap('block')
+    r.until('it is off again', lambda: not a.ticked('block')[1])
+    a.find('tidepool')
+    a.tap('tab-2')
     a.tap('leaks-push')
     a.see('Really push them?')
     r.check('it asks once more', at() == before)
@@ -532,6 +599,60 @@ def broken_update(r):
     a.picture('not-installed')
     r.check('a failed install leaves everything as it was', all_of(d) == before)
     r.check('and nothing waits', not a.has('undo-update'))
+
+
+def scripts(r):
+    """Packages that want to run something when they are installed: nothing runs before an answer, and the answer counts."""
+    npm = r.npm()
+    note = r.folder / 'scripts.ran'
+    for name, version in (('gull', '1.0.1'), ('kelp', '1.1.0')):
+        npm.scripted(name, version, note)
+    did = lambda: note.read_text().split() if note.exists() else []
+    d, _ = r.shop('tidepool')
+    before = all_of(d)
+    a = r.open()
+    packages(a, 'tidepool')
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('May this package run its install script?', 90)
+    a.see('postinstall: node install.js')
+    a.picture('asked')
+    r.check('nothing ran, and everything is as it was', did() == [] and all_of(d) == before, did())
+    r.check('Git sees no change', r.git(d, 'status', '--porcelain') == '')
+    r.check('the same answer everywhere is not ticked', not a.ticked('script-all')[1])
+    a.tap('nav-0')
+    a.see('May gull run its install script?')
+    a.find('tidepool')
+    a.tap('tab-3')
+    a.tap('script-yes-gull')
+    a.see('Your answers are saved')
+    r.check('an answer alone runs nothing', did() == [])
+    a.picture('answered')
+    a.tap('scripts-go')
+    a.see('Installed, not committed', 90)
+    r.check('it ran once, and the new version is there', did() == ['gull'] and installed(d, 'gull') == '1.0.1', did())
+    a.tap('undo-update')
+    a.see('Really undo?')
+    a.tap('undo-update')
+    r.until('undo ends', lambda: a.has('tick-gull') and not a.shows('Installed, not committed'), 60)
+    r.check('undo puts every file back and runs nothing', all_of(d) == before and did() == ['gull'], did())
+
+    # Asked again, and refused.
+    a.tap('tab-4')
+    a.see('Allowed')
+    a.tap('script-forget-gull')
+    a.see('Nothing was asked yet')
+    a.tap('tab-3')
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('May this package run its install script?', 90)
+    a.tap('script-no-gull')
+    a.see('Your answers are saved')
+    a.tap('scripts-go')
+    a.see('Installed, not committed', 90)
+    a.see('because you refused them: gull')
+    a.picture('refused')
+    r.check('it did not run, and the new version is there', did() == ['gull'] and installed(d, 'gull') == '1.0.1', did())
 
 
 def own_edits(r):
@@ -1303,6 +1424,6 @@ def wsl(r):
     r.until('stop ends it', lambda: web(port) is None)
 
 
-ALL = {'first-start': first_start, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
+ALL = {'first-start': first_start, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
 # Only with --windows.
 WINDOWS = {'wsl': wsl}
