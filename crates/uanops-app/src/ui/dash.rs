@@ -195,6 +195,11 @@ fn jobs(s: &State, p: &Pal) -> Vec<Job> {
         let who: Vec<&str> = dead.iter().map(|&i| s.apps[i].name.as_str()).collect();
         add(9, 1, "No lint", p.muted, format!("Set up a linter in {}", names(&who)), "Its lint script cannot run".into(), "Set up", Box::new(open(first, project::LINT)));
     }
+    // Right after what cannot be reached: without these, projects do not start.
+    for (gone, what, why) in needs::jobs(&s.needs.all) {
+        let (rank, label, color) = if gone { (0, "Missing", p.bad) } else { (6, "Too old", p.warn) };
+        add(rank, 0, label, color, what, why, "Settings", page(PREFERENCES));
+    }
     let quiet = overrides(s).1;
     for tool in uanops_core::tools::all() {
         if let Some(to) = s.plugins.known.get(tool.id).and_then(|x| x.to.as_ref()) {

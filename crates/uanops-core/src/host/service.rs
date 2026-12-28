@@ -148,10 +148,16 @@ impl LocalHost {
         if s.cwd.starts_with(r"\\") {
             return Err("Windows cannot run a project from a network folder. Move it to a drive of this computer.".into());
         }
-        #[cfg(windows)]
-        for tool in s.build.iter().chain([&s.command]).filter_map(|c| c.split_whitespace().next()) {
-            if ["npm", "npx", "node", "pnpm", "yarn", "bun"].contains(&tool) && super::local::find(tool, &super::local::login_path()).is_none() {
-                return Err(super::local::missing(tool));
+        let mut env = env_files(&s.cwd);
+        env.extend(s.env.clone());
+        // Said in words, rather than by whatever the shell prints. A project with a PATH of its own knows what it does.
+        if !env.keys().any(|k| k.eq_ignore_ascii_case("PATH")) {
+            let own = std::path::Path::new(&s.cwd).join("node_modules").join(".bin");
+            for tool in s.build.iter().chain([&s.command]).filter_map(|c| c.split_whitespace().next()) {
+                let known = ["npm", "npx", "node", "pnpm", "yarn", "bun"].contains(&tool);
+                if known && !own.join(tool).exists() && super::local::find(tool, &super::local::login_path()).is_none() {
+                    return Err(super::local::missing(tool));
+                }
             }
         }
         let log = self.service_file("logs", &s.id, "log")?;
@@ -171,8 +177,7 @@ impl LocalHost {
         let both = out.try_clone().map_err(|e| e.to_string())?;
 
         let mut run = Run::script(&script).cwd(&s.cwd);
-        run.env = env_files(&s.cwd);
-        run.env.extend(s.env.clone());
+        run.env = env;
         run.env.insert("PORT".into(), s.port.to_string());
         let mut cmd = command(&run, true)?;
         cmd.stdout(Stdio::from(out)).stderr(Stdio::from(both));
@@ -321,7 +326,7 @@ pub(crate) fn plain(text: &str) -> String {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::os::{parse_stat, procs};
+    use crate::host::procs::{all as procs, parse_stat};
     use super::*;
     use crate::store::TempDir;
 
@@ -497,9 +502,9 @@ mod tests {
         let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(env, [("A", "1"), ("B", "x # y"), ("C", "q"), ("D", "a=b"), ("E", "")]);
         assert_eq!(plain("\x1b[32mready\x1b[0m\r\n\x1b]0;title\x07ok\x1b]8;;u\x1b\\link"), "ready\noklink");
-        assert!(parse_stat("7 (a ) b) Z 1 7 7 0").is_none());
+        assert!(parse_stat("7 (a ) b) Z 1 7 7 0", (100, 4)).is_none());
         // Its first thread has ended; the others may still hold the port.
         let ended = |threads| format!("7 (node) Z 1 7 7 0 -1 0 0 0 0 0 5 5 0 0 20 0 {threads} 0 99 0 0 0");
-        assert!(parse_stat(&ended(3)).is_some_and(|p| p.pid == 7) && parse_stat(&ended(1)).is_none());
+        assert!(parse_stat(&ended(3), (100, 4)).is_some_and(|p| p.pid == 7) && parse_stat(&ended(1), (100, 4)).is_none());
     }
 }

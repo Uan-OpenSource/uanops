@@ -74,6 +74,8 @@ const TIPS: &[(&str, &str)] = &[
     ("safe", "Opens this project's vulnerabilities and overrides."),
     ("see-security", "Opens this project's vulnerabilities, with where each comes in and how to fix it."),
     ("gitleaks", "Whether Gitleaks looks for passwords and keys before every push. Turning it on installs it into UanOps's own folder."),
+    ("check-needs", "Looks again for Node.js, Git and the package managers your projects use. It also finds what you installed just now."),
+    ("panel What UanOps needs", "Programs that UanOps and your projects use, on each machine that has projects. UanOps does not install them."),
     ("check-plugins", "Asks npm and GitHub whether there are newer versions of the tools UanOps installed. Nothing is installed."),
     ("base-update", "Downloads the newest list of vulnerabilities to every machine with projects. The old one stays until it is complete."),
     ("base-remove", "Deletes the database and frees its space. Grey while scans go by it."),
@@ -162,6 +164,7 @@ const TIPS: &[(&str, &str)] = &[
     ("update", "Runs the checks, installs what is ticked, and runs the checks again. You decide afterwards whether to commit."),
     ("every-update", "Ticks every update that can be installed, or none."),
     ("only-fixes", "Ticks only the security fixes that are not a new major version."),
+    ("project-settings", "Opens the project's Settings, where the checks for its installs are turned on and off."),
     ("choose-checks", "Opens the project's Settings, where you choose what is run before and after an update."),
     ("cancel-update", "Stops and puts everything back as it was."),
     ("cancel-all", "Finishes the project being updated and leaves out the rest."),
@@ -320,7 +323,7 @@ mod tests {
             rt.cursor()
         };
         let live = || State { source: Source::Live, apps: vec![app.clone()], ..State::default() };
-        assert_eq!(at(live(), 60.0, 128.0), Cursor::Pointer, "the sidebar");
+        assert_eq!(at(live(), 60.0, if cfg!(target_os = "macos") { 152.0 } else { 128.0 }), Cursor::Pointer, "the sidebar");
         assert_ne!(at(live(), 60.0, 445.0), Cursor::Pointer, "nothing there");
         // And it changes under the pointer.
         let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");

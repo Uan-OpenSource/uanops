@@ -1,0 +1,13 @@
+{
+  "name": "lighthouse-pnpm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "pnpm workspace with two packages",
+  "packageManager": "pnpm@10.34.4",
+  "scripts": {
+    "dev": "pnpm --filter @lighthouse/web dev --port 4102",
+    "start": "pnpm --filter @lighthouse/web start --port 4102",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test"
+  }
+}

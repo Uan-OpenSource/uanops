@@ -25,10 +25,12 @@ pub static GITLEAKS: About = About {
     bin: "gitleaks",
 };
 /// Of the version UanOps was tried with: the end of the file's name, and its SHA-256.
-const FILES: [(&str, &str); 3] = [
+const FILES: [(&str, &str); 5] = [
     ("linux_x64.tar.gz", "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"),
     ("linux_arm64.tar.gz", "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"),
     ("windows_x64.zip", "d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e"),
+    ("darwin_x64.tar.gz", "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709"),
+    ("darwin_arm64.tar.gz", "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5"),
 ];
 const RELEASES: &str = "https://api.github.com/repos/gitleaks/gitleaks/releases?per_page=20";
 const SHORT: Duration = Duration::from_secs(30);
@@ -87,14 +89,16 @@ pub fn version(host: &dyn Host) -> Result<Option<String>, String> {
 }
 
 fn asset(host: &dyn Host) -> Result<&'static str, String> {
-    let arch = if host.windows() { "x86_64".into() } else {
-        host.run(&Run::new(["uname", "-m"]), &Cancel::default())?.stdout.trim().to_string()
-    };
-    match (host.windows(), arch.as_str()) {
-        (true, _) => Ok(FILES[2].0),
-        (_, "x86_64") => Ok(FILES[0].0),
-        (_, "aarch64" | "arm64") => Ok(FILES[1].0),
-        (_, other) => Err(format!("there is no Gitleaks for this kind of computer ({other})")),
+    if host.windows() {
+        return Ok(FILES[2].0);
+    }
+    let says = host.run(&Run::new(["uname", "-sm"]), &Cancel::default())?.stdout;
+    match says.trim() {
+        "Linux x86_64" => Ok(FILES[0].0),
+        "Linux aarch64" => Ok(FILES[1].0),
+        "Darwin x86_64" => Ok(FILES[3].0),
+        "Darwin arm64" => Ok(FILES[4].0),
+        other => Err(format!("there is no Gitleaks for this kind of computer ({other})")),
     }
 }
 fn releases(host: &dyn Host, cancel: &Cancel) -> Result<Value, String> {
@@ -315,7 +319,7 @@ echo "[${out#,}]"
         struct Rig { tmp: TempDir, host: LocalHost, store: JsonStore, p: Project }
         impl Rig {
             fn sh(&self, script: &str) -> String {
-                let out = std::process::Command::new("sh").args(["-c", script]).current_dir(self.tmp.0.join("app")).output().unwrap();
+                let out = std::process::Command::new("sh").args(["-c", &crate::store::script(script)]).current_dir(self.tmp.0.join("app")).output().unwrap();
                 assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
                 String::from_utf8(out.stdout).unwrap().trim().into()
             }

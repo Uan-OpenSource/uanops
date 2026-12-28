@@ -112,12 +112,15 @@ pub fn is_gate(id: &str) -> bool {
     GATES.iter().any(|g| g.about().id == id)
 }
 
+/// Part of why nothing was installed, for telling it from other reasons.
+pub const GATE_MISSING: &str = "is turned on for this project but not installed";
+
 /// The gate a project's installs go through. Err when it has one that cannot be used: it is never passed by.
 pub fn gate(host: &dyn Host, p: &Project) -> Result<Option<&'static dyn Gate>, String> {
     let Some(id) = p.gates.first() else { return Ok(None) };
     let g = GATES.iter().copied().find(|g| g.about().id == id).ok_or(format!("its installs go through `{id}`, which this UanOps does not know. Nothing was installed."))?;
     if installed(host, g.about())? { Ok(Some(g)) } else {
-        Err(format!("{0} is turned on for this project but not installed. Install {0} on the Security screen, or turn it off in the project's settings. Nothing was installed.", g.about().name))
+        Err(format!("{0} {GATE_MISSING}. Install {0} on the Security screen, or turn it off in the project's settings. Nothing was installed.", g.about().name))
     }
 }
 

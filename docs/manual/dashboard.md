@@ -14,6 +14,8 @@ Every project keeps its place, so a change stands out. A filled dot means it is 
 
 A list of things to do, the most urgent first. Each line leads to the place where you can do it. A line about several projects opens the list with only those. **Show all** opens the rest when there are more than five.
 
+**Missing** means that a program your projects need, such as pnpm, is not installed where they are. **Too old** is a Node.js that is older than a project asks for. Both lead to **Settings**, which says where to get it.
+
 ## Running now
 
 What is running, with its port, how long it has been running and its memory. **Open** shows the project in your browser and **Stop** ends it.

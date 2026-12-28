@@ -29,6 +29,8 @@ pub struct Found {
     pub starts: Vec<String>,
     /// It has packages already. UanOps runs tools from them, so the person has to say that nobody else put them there.
     pub packages: bool,
+    /// What it needs and the machine does not have, in whole sentences. Only filled in for one project by itself.
+    pub lacks: Vec<String>,
 }
 impl Found {
     /// Whether the person is asked about it before it is added.
@@ -131,56 +133,34 @@ fn over(h: &dyn Host, registry: &Registry, ranges: &Ranges, host: HostId, typed:
             }
         }
     }
-    let used: BTreeSet<&str> = many.found.iter().map(|f| f.manager.as_str()).collect();
+    let used: BTreeSet<&str> = many.found.iter().map(|f| f.manager.as_str()).chain(["node"]).collect();
     for m in used {
         if files::which(h, m)?.is_none() {
-            many.lacking.push(m.into());
+            many.lacking.push(if m == "node" { "Node.js" } else { m }.into());
         }
     }
     Ok(Looked::Many(many))
 }
 
-/// Something UanOps needs from the system.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
-    pub name: &'static str,
-    /// None when it is not installed.
-    pub version: Option<String>,
-    pub site: &'static str,
-    pub what_for: &'static str,
-}
-
 /// What a machine has to offer before there are any projects on it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ready {
-    pub programs: Vec<Program>,
+    pub programs: Vec<crate::needs::Program>,
     /// Folders that probably have projects in them.
     pub folders: Vec<String>,
 }
 
-pub fn ready(hosts: &Hosts, host: &HostId) -> Result<Ready, String> {
+/// `again` also finds what was installed since UanOps opened.
+pub fn ready(hosts: &Hosts, host: &HostId, again: bool) -> Result<Ready, String> {
     let h = hosts.get(host)?;
+    if again {
+        h.files(&Files::Again)?;
+    }
     ready_on(&*h)
 }
 
 fn ready_on(h: &dyn Host) -> Result<Ready, String> {
-    let ask = |bin: &str, name, site, what_for| -> Result<Program, String> {
-        // When it is there but does not say its version, that is left empty.
-        let version = files::which(h, bin)?.map(|_| {
-            let said = h.run(&Run::new([bin, "--version"]).timeout(Duration::from_secs(20)), &Cancel::default()).ok().filter(|o| o.ok()).map_or(String::new(), |o| o.stdout);
-            said.split_whitespace().map(|w| w.trim_start_matches('v')).find(|w| w.starts_with(|c: char| c.is_ascii_digit())).unwrap_or_default().to_string()
-        });
-        Ok(Program { name, version, site, what_for })
-    };
-    let mut programs = vec![
-        ask("node", "Node.js", "https://nodejs.org", "Starts, scans and updates projects.")?,
-        ask("git", "Git", "https://git-scm.com", "Shows what changed, and lets you undo an update.")?,
-    ];
-    // They come together, except in some Linux distros.
-    if programs[0].version.is_some() && files::which(h, "npm")?.is_none() {
-        programs.insert(1, Program { name: "npm", version: None, site: "https://docs.npmjs.com/downloading-and-installing-node-js-and-npm", what_for: "Looks up updates and vulnerabilities." });
-    }
-    Ok(Ready { programs, folders: files::ask(h, &Files::Usual)? })
+    Ok(Ready { programs: crate::needs::basics(h)?, folders: files::ask(h, &Files::Usual)? })
 }
 
 /// Finds the folder and reads its package.json. Changes nothing.
@@ -222,7 +202,11 @@ fn look_in(h: &dyn Host, registry: &Registry, ranges: &Ranges, host: HostId, typ
         return Err(format!("That folder is already here, as {}.", p.name));
     }
     let pkg = package(h, &path)?;
-    Ok(suggest(h, &mut Ports::of(registry, ranges), host, path, &pkg))
+    let mut found = suggest(h, &mut Ports::of(registry, ranges), host, path, &pkg);
+    if found.has_package {
+        found.lacks = crate::needs::lacks(h, &found.manager, &pkg)?;
+    }
+    Ok(found)
 }
 
 /// Ports that belong to a project, here or on the list being made.
@@ -278,7 +262,7 @@ fn suggest(h: &dyn Host, ports: &mut Ports, host: HostId, path: String, pkg: &Va
     Found {
         name: pkg["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(folder(&path)).into(),
         description: pkg["description"].as_str().unwrap_or_default().into(),
-        port, dev, build: command("build"), manager, has_package: !pkg.is_null(), starts: crate::trust::programs(h, &path), packages: crate::managers::unexplained(h, &path), host, path,
+        port, dev, build: command("build"), manager, has_package: !pkg.is_null(), starts: crate::trust::programs(h, &path), packages: crate::managers::unexplained(h, &path), lacks: Vec::new(), host, path,
     }
 }
 

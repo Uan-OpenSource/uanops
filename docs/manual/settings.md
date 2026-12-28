@@ -2,6 +2,12 @@
 
 **Settings** in the sidebar applies to UanOps as a whole and is saved as you choose. What applies to one project is on that project's own **Settings** tab.
 
+## What UanOps needs
+
+Node.js, npm, Git, on Linux and in WSL also curl, and the package managers your projects use, for each machine that has projects. You see which version is there, or **Not installed** with a button that opens its website. UanOps does not install these for you.
+
+When you have installed something, press **Check again**. UanOps can stay open. If Node.js is older than a project asks for in its `package.json`, it says which project. The dashboard has a line about it too.
+
 ## Checking
 
 - How often ports and Git are looked at. The default is every 30 seconds.
@@ -13,7 +19,7 @@ All of this is off until you turn it on.
 
 - **Scan every**: UanOps scans by itself, so newly published vulnerabilities turn up without asking.
 - **Prepare updates**: once a day, updates are installed and checked, and then wait for you to try. If a check breaks, everything is put back.
-- **Also while UanOps is closed**: Windows Task Scheduler or systemd starts UanOps for a moment every hour to do what is due.
+- **Also while UanOps is closed**: Windows Task Scheduler, systemd or, on a Mac, launchd starts UanOps for a moment every hour to do what is due.
 
 UanOps never commits, pushes or deploys by itself.
 

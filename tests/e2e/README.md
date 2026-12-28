@@ -16,6 +16,8 @@ Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures
 | Journey | What |
 |---|---|
 | `first-start` | Empty app, a folder of projects, the questions about packages and Git settings of others |
+| `bare` | A computer without Node.js and Git: both are installed while the first screen is open. The folder window |
+| `needs` | A project needs a package manager that is not there, and is started once it is |
 | `run` | Start, visit, output, restart, stop, a server that ignores the stop, a port in use |
 | `crash` | A server dies by itself: the reason, dashboard, notifications, starting it again |
 | `reopen` | Servers go on when the window is closed or killed, and are recognised |

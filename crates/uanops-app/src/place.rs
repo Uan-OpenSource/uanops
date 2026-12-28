@@ -9,6 +9,8 @@ use uanops_core::store::{JsonStore, data_dir};
 
 /// The size it has at first, in points.
 pub const SIZE: (f32, f32) = (1440.0, 900.0);
+/// It cannot be made smaller than this, where every button is still in reach.
+pub const SMALLEST: (f32, f32) = (760.0, 520.0);
 /// What a title bar takes above the content, and the room left around a window that opens for the first time, in points.
 const TITLE: f64 = 32.0;
 const ROOM: f64 = 12.0;

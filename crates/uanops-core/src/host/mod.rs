@@ -3,6 +3,8 @@
 pub mod files;
 mod load;
 mod local;
+#[cfg(unix)]
+mod procs;
 mod remote;
 mod service;
 pub(crate) use service::plain;

@@ -1,7 +1,7 @@
 """What a person does with UanOps. Each journey checks the result outside the window too: files, Git, ports, processes."""
 import hashlib, json, os, shutil, signal, subprocess, time
 
-from ui import free_port, web
+from ui import free_port, web, windows_path
 
 
 def contents(folder):
@@ -38,7 +38,7 @@ def first_start(r):
     if r.distro:
         a.tap(f'at-{r.distro}')
     a.see('Node.js')
-    r.until('finds Node.js and Git', lambda: a.has('program-Git') and not a.shows('Not installed') and not a.shows('Looking for'))
+    r.until('finds Node.js and Git', lambda: a.has('program-0-Git') and not a.shows('Not installed') and not a.shows('Looking for'))
     a.picture('empty')
     a.tap('path')
     a.type(str(r.work))
@@ -52,6 +52,8 @@ def first_start(r):
         ticks[label] = on
     r.check('only projects that bring nothing along are ticked', sorted(k for k, on in ticks.items() if on) == ['Add cafe-du-port', 'Add tidepool'] or
             sorted(k for k, on in ticks.items() if on) == ['Add caf-du-port', 'Add tidepool'], ticks)
+    a.do('window.resize', width=997, height=687)
+    r.until('the found projects and all of the text fit a small screen', lambda: not a.has('check-needs') and not any(e.get('textCut') for e in a.all() if 'npm registry' in e.get('text', '')))
     a.tap('save-all')
     r.until('both are in the list', lambda: len(r.registry()) == 2)
     r.check('and only those', {p['path'] for p in r.registry()} == {str(plain), str(r.work / 'Café du port')}, r.registry())
@@ -72,7 +74,9 @@ def first_start(r):
         look_at(folder)
         a.see(question)
         a.tap('save')
+        place = a.place('save')
         a.see(refusal)
+        r.check('the button stays where it is', a.still('save') == place)
         a.picture(f'asks-{folder.name}')
         r.check(f'{folder.name} is not added without an answer', len(r.registry()) == 2)
         a.tap('cancel')
@@ -441,9 +445,19 @@ def update(r):
     d, port = r.shop('tidepool')
     (d / 'server.js').write_text((d / 'server.js').read_text() + '// mine\n')
     git = lambda *argv: r.git(d, *argv)
+    # A check for installs that is turned on but not there.
+    r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'on')
     a = r.open()
+    a.tap('nav-7')
+    r.until('Settings offers the missing tools before any scan', lambda: a.has('install-cve-lite') and a.has('install-safe-chain'))
+    a.picture('missing-tools')
     packages(a, 'tidepool')
     a.see('High')
+    a.see('it is not installed')
+    r.check('it offers to install what is missing, and no update that would be refused', a.can('install-safe-chain') and not a.has('update'))
+    a.picture('no-gate')
+    r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'off')
+    r.until('without the check it can be updated', lambda: a.has('update'), 60)
     r.check('only the security fix is ticked', a.ticked('tick-gull')[1] and not a.ticked('tick-kelp')[1])
     r.check('looking changed nothing', git('status', '--porcelain') == 'M server.js' and installed(d, 'gull') == '1.0.0', git('status', '--porcelain'))
     a.picture('found')
@@ -885,6 +899,82 @@ def tools(r):
     a.picture('options')
 
 
+def bare(r):
+    """A computer without Node.js and Git; both are installed while the first screen is open."""
+    full, less = r.env['PATH'], r.folder / 'less'
+    less.mkdir()
+    for d in full.split(':'):
+        for f in os.listdir(d):
+            if f not in ('node', 'npm', 'npx', 'git') and not (less / f).is_symlink():
+                (less / f).symlink_to(f'{d}/{f}')
+    r.env['PATH'] = str(less)
+    (r.home / '.profile').write_text(f'export PATH="{less}"\n')
+    a = r.open()
+    if r.distro:
+        a.tap(f'at-{r.distro}')
+        r.until('the distro is asked', lambda: a.has('program-0-curl'))
+    a.see('Not installed')
+    r.check('Node.js and Git are both missing', a.has('get-0-Node.js') and a.has('get-0-Git'))
+    a.see('UanOps can stay open')
+    a.picture('missing')
+    place = a.place('check-needs')
+    a.tap('check-needs')
+    r.until('it has looked again', lambda: a.can('check-needs'))
+    r.check('and they are still missing', a.has('get-0-Node.js') and a.has('get-0-Git'))
+    (r.home / '.profile').write_text(f'export PATH="{full}"\n')
+    a.tap('check-needs')
+    r.until('both are found without opening UanOps again', lambda: a.has('program-0-npm') and a.has('program-0-Git') and not a.shows('Not installed'))
+    r.until('the button kept its place', lambda: a.has('check-needs') and a.place('check-needs') == place)
+    a.picture('found')
+    # The test answers in place of the system's own folder window, which is not part of UanOps.
+    d, _ = r.project('tidepool', commit=False)
+    a.tap('browse')
+    r.until('Browse asks for a folder', lambda: 'fileDialog' in a.do('tree')['tree'])
+    a.do('input', events=[{'t': 0, 'type': 'file-dialog-cancel'}])
+    r.until('which can be cancelled', lambda: 'fileDialog' not in a.do('tree')['tree'] and a.can('browse'))
+    a.tap('browse')
+    r.until('Browse asks again', lambda: 'fileDialog' in a.do('tree')['tree'])
+    a.do('input', events=[{'t': 0, 'type': 'file-dialog', 'path': windows_path(d) if r.distro else str(d)}])
+    a.see('Add project')
+    r.check('and knows the project in it', a.has('save'), a.texts()[-12:])
+
+
+def needs(r):
+    """A project needs Bun, which is not there; it is installed while UanOps is open."""
+    # Somebody who tests this may have it.
+    r.env['PATH'] = ':'.join(d for d in r.env['PATH'].split(':') if not os.path.exists(f'{d}/bun'))
+    d, port = r.project('sandbar')
+    pkg = json.loads((d / 'package.json').read_text())
+    (d / 'package.json').write_text(json.dumps({**pkg, 'packageManager': 'bun@1.3.0', 'engines': {'node': '>=1'}}))
+    r.git(d, 'commit', '-qam', 'Use Bun')
+    r.add(d, port)
+    projects = r.registry()
+    a = r.open()
+    a.see('Install Bun')
+    a.see('sandbar uses it')
+    a.picture('missing')
+    a.tap('nav-7')
+    a.see('What UanOps needs')
+    a.see('Used by sandbar')
+    r.check('it says where to get it', a.has('get-0-Bun'))
+    a.picture('settings')
+    # As its installer does: a folder of its own, and a line for the shell.
+    bun = r.home / '.bun/bin/bun'
+    bun.parent.mkdir(parents=True)
+    bun.write_text('#!/bin/sh\necho 1.3.7\n')
+    bun.chmod(0o755)
+    with open(r.home / '.profile', 'a') as f:
+        f.write('\n. "$HOME/.bashrc"\n')
+    with open(r.home / '.bashrc', 'a') as f:
+        f.write('\nexport PATH="$HOME/.bun/bin:$PATH"\n')
+    a.tap('check-needs')
+    a.see('1.3.7')
+    a.picture('installed')
+    a.tap('nav-0')
+    r.until('the dashboard no longer asks for it', lambda: not a.shows('Install Bun'))
+    r.check('nothing else changed', r.registry() == projects)
+
+
 def secrets(r):
     """What is in .env files, or was set in UanOps, does not leave the window by copying or through an assistant."""
     npm = r.npm()
@@ -1213,6 +1303,6 @@ def wsl(r):
     r.until('stop ends it', lambda: web(port) is None)
 
 
-ALL = {'first-start': first_start, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
+ALL = {'first-start': first_start, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
 # Only with --windows.
 WINDOWS = {'wsl': wsl}

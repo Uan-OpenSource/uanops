@@ -1,0 +1,17 @@
+{
+  "name": "kelp-yarn-modules",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Yarn 4 with a node_modules folder",
+  "scripts": {
+    "dev": "node server.js --port 4104",
+    "start": "node server.js --port 4104",
+    "build": "node build.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "4.17.1",
+    "lodash": "4.17.20"
+  },
+  "packageManager": "yarn@4.19.0"
+}

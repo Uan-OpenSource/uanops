@@ -119,9 +119,9 @@ pub(super) fn missing(name: &str) -> String {
         _ => return "it is not installed there".into(),
     };
     if cfg!(windows) {
-        format!("{what} is not installed in Windows, or was installed after UanOps was opened. Get it from {site}, then open UanOps again.")
+        format!("{what} is not installed in Windows. Get it from {site}, then press Check again in UanOps, under Settings.")
     } else {
-        format!("{what} is not installed where this project lives, or not on the PATH there. Get it from {site}, then open UanOps again.")
+        format!("{what} is not installed where this project lives, or not on the PATH there. Get it from {site}, then press Check again in UanOps, under Settings.")
     }
 }
 
@@ -335,19 +335,55 @@ fn stop_tree(child: &mut Child) {
 /// `wsl.exe --exec` and desktop launchers skip the login shell, so PATH lacks nvm, volta and pnpm. The environment a
 /// login shell would give is captured once and used for everything this host runs.
 pub(super) fn login_env() -> &'static [(String, String)] {
-    static ENV: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
-    ENV.get_or_init(|| {
-        // nvm and friends usually hook in through interactive rc files (`.bashrc` returns early otherwise),
-        // so try login+interactive first, then plain login.
-        #[cfg(unix)]
-        {
-            let shell = std::env::var("SHELL").ok().or_else(passwd_shell).unwrap_or_else(|| "/bin/sh".into());
-            if let Some(env) = ["-lic", "-lc"].iter().find_map(|flags| capture_env(&shell, flags)) {
-                return env;
-            }
+    // Held while it is read, so that everyone waits for the one answer.
+    let mut have = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    have.get_or_insert_with(|| Box::leak(read_env().into_boxed_slice()))
+}
+static ENV: std::sync::Mutex<Option<&'static [(String, String)]>> = std::sync::Mutex::new(None);
+
+/// For what was installed since. The old one is never freed, because commands may be using it; it is small, and a person asks.
+pub(super) fn read_env_again() {
+    let new = read_env();
+    let mut have = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    if have.is_none_or(|old| *old != *new) {
+        *have = Some(Box::leak(new.into_boxed_slice()));
+    }
+}
+
+fn read_env() -> Vec<(String, String)> {
+    // nvm and friends usually hook in through interactive rc files (`.bashrc` returns early otherwise),
+    // so try login+interactive first, then plain login.
+    #[cfg(unix)]
+    {
+        let shell = std::env::var("SHELL").ok().or_else(passwd_shell).unwrap_or_else(|| "/bin/sh".into());
+        if let Some(env) = ["-lic", "-lc"].iter().find_map(|flags| capture_env(&shell, flags)) {
+            return env;
         }
-        std::env::vars().collect()
-    })
+    }
+    #[allow(unused_mut)]
+    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    // What an installer changed reaches only programs that are started afterwards, so it is asked for.
+    #[cfg(windows)]
+    add_new(&mut env, super::windows::fresh_env());
+    env
+}
+
+/// What is there already stays as it is: whoever started UanOps may have set it on purpose. PATH gets the folders it lacks.
+#[cfg(any(windows, test))]
+fn add_new(env: &mut Vec<(String, String)>, fresh: Vec<(String, String)>) {
+    for (k, v) in fresh {
+        match env.iter_mut().find(|(x, _)| x.eq_ignore_ascii_case(&k)) {
+            None => env.push((k, v)),
+            Some((_, path)) if k.eq_ignore_ascii_case("PATH") => {
+                for folder in v.split(';').filter(|f| !f.is_empty()) {
+                    if !path.split(';').any(|have| have.trim_end_matches('\\').eq_ignore_ascii_case(folder.trim_end_matches('\\'))) {
+                        path.push_str(&format!(";{folder}"));
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 /// The account's login shell; `SHELL` may be unset under `wsl.exe --exec` or a service.
@@ -403,6 +439,23 @@ fn capture_env(shell: &str, flags: &str) -> Option<Vec<(String, String)>> {
 #[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_says_what_a_new_program_would_get() {
+        let env = super::super::windows::fresh_env();
+        let of = |k: &str| env.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map(|(_, v)| v.to_lowercase()).unwrap();
+        assert!(of("PATH").contains(r"\system32") && !of("PATH").contains('%'), "{}", of("PATH"));
+        assert!(!of("USERPROFILE").is_empty());
+    }
+
+    #[test]
+    fn a_fresh_environment_only_adds() {
+        let e = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let mut env = e(&[("Path", r"C:\Windows;C:\Own\"), ("PORT", "1")]);
+        add_new(&mut env, e(&[("PATH", r"C:\windows\;C:\Program Files\nodejs;C:\own"), ("PORT", "2"), ("NVM_HOME", r"C:\nvm")]));
+        assert_eq!(env, e(&[("Path", r"C:\Windows;C:\Own\;C:\Program Files\nodejs"), ("PORT", "1"), ("NVM_HOME", r"C:\nvm")]));
+    }
 
     fn group_alive(pgid: u32) -> bool {
         unsafe { libc::kill(-(pgid as i32), 0) == 0 }

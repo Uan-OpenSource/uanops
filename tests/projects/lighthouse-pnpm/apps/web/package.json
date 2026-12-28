@@ -1,0 +1,14 @@
+{
+  "name": "@lighthouse/web",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node build.js"
+  },
+  "dependencies": {
+    "@lighthouse/crew": "workspace:*",
+    "express": "4.17.1"
+  }
+}

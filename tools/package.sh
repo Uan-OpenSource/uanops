@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes what people download, from the last commit: a zip for Windows, an archive for Linux, the source of both, and SHA256SUMS.
+# Makes what people download, from the last commit: an installer and a zip for Windows, a .deb, an .rpm and an archive for Linux, the source, and SHA256SUMS.
 # Usage: tools/package.sh [folder]     (default: out/packages; publishes nothing)
 set -eu
 cd "$(dirname "$0")/.."
@@ -75,12 +75,24 @@ name="uanops-$version"
 fill "$work/w/$name-windows-x64" "$windows" "Windows (x64)" "Put this folder where you want to keep it, and open uanops.exe."
 fill "$work/l/$name-linux-x64" "$linux" "Linux (x64)" "Put uanops in a folder on your PATH, such as ~/.local/bin, and run it."
 chmod 755 "$work/l/$name-linux-x64/uanops"
-rm -f "$out"/uanops-*.zip "$out"/uanops-*.tar.gz "$out/SHA256SUMS"
+sed 's/^Put this folder.*/Open UanOps from the Start menu./' "$work/w/$name-windows-x64/README.txt" > "$work/readme"
+mkdir "$work/i"
+cp -p "$work/w/$name-windows-x64"/* "$work/i/"
+cp "$work/readme" "$work/i/README.txt"
+printf '\n\n%s\n\nThe installer itself was made with NSIS, https://nsis.sourceforge.io, which has the zlib/libpng licence.\n' "$(printf '=%.0s' $(seq 80))" >> "$work/i/THIRD-PARTY-NOTICES.txt"
+SOURCE_DATE_EPOCH="$when" "$work/source/tools/build-installer.sh" "$version" "$work/i" "$work/$name-windows-x64-setup.exe"
+sed 's/^Put uanops in a folder.*/Open UanOps from the menu, or run uanops./' "$work/l/$name-linux-x64/README.txt" > "$work/readme"
+mkdir "$work/p" "$work/made"
+cp -p "$work/l/$name-linux-x64"/* "$work/p/"
+cp "$work/readme" "$work/p/README.txt"
+SOURCE_DATE_EPOCH="$when" "$work/source/tools/build-linux-packages.sh" "$version" "$work/p" "$work/made"
+rm -f "$out"/uanops-*.deb "$out"/uanops-*.rpm "$out"/uanops-*-setup.exe "$out"/uanops-*.zip "$out"/uanops-*.tar.gz "$out/SHA256SUMS"
 (cd "$work/w" && find "$name-windows-x64" | LC_ALL=C sort | TZ=UTC zip -qX -@ "$out/$name-windows-x64.zip")
 tar -C "$work/l" --sort=name --owner=0 --group=0 --numeric-owner -cf - "$name-linux-x64" | gzip -9n > "$out/$name-linux-x64.tar.gz"
 gzip -9n < "$work/source.tar" > "$out/$name-source.tar.gz"
+cp "$work/$name-windows-x64-setup.exe" "$work/made/$name-linux-x64.deb" "$work/made/$name-linux-x64.rpm" "$out/"
 cd "$out"
-sha256sum "$name-linux-x64.tar.gz" "$name-source.tar.gz" "$name-windows-x64.zip" > SHA256SUMS
+sha256sum "$name-linux-x64.deb" "$name-linux-x64.rpm" "$name-linux-x64.tar.gz" "$name-source.tar.gz" "$name-windows-x64-setup.exe" "$name-windows-x64.zip" > SHA256SUMS
 cd "$repo"
 [ -n "${tagged:-}" ] || git tag -a "v$version" -m "UanOps $version" "$commit"
 echo "UanOps $version from $commit:"

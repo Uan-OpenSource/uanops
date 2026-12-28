@@ -547,7 +547,8 @@ mod tests {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(s.ended(), Some(Some(3)));
+        // A Mac starts shells through `login`, which ends with 0 whatever they end with.
+        assert_eq!(s.ended(), Some(Some(if cfg!(target_os = "macos") { 0 } else { 3 })));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -50,6 +50,8 @@ pub enum Files {
     /// Every package below the node_modules of this folder: its name, version, and whether it runs something of its own when
     /// it is installed. Links are not followed. `Vec<(String, String, bool)>`
     Installed { path: String },
+    /// Reads the environment anew, to find programs that were installed since. Answers nothing.
+    Again,
     /// Folders where people keep their projects and that have some, most likely first. `Vec<String>`
     Usual,
     /// Ends everything that was started with this mark in its environment. For what a UanOps that was killed left running.
@@ -80,8 +82,8 @@ pub fn write(host: &dyn Host, path: impl Into<String>, text: impl Into<String>) 
 fn end_marked(mark: &str) -> Result<(), String> {
     let us = std::process::id();
     for _ in 0..100 {
-        let has = |pid: &u32| *pid != us && std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|b| *b == 0).any(|v| v == mark.as_bytes()));
-        let left: Vec<u32> = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).filter(has).collect();
+        let has = |pid: &u32| *pid != us && super::procs::has_in_environment(*pid, mark);
+        let left: Vec<u32> = super::procs::pids().into_iter().filter(has).collect();
         if left.is_empty() {
             return Ok(());
         }
@@ -163,6 +165,10 @@ impl LocalHost {
             Files::Projects { path } => Ok(json!(projects(Path::new(path), 500, 20_000, Duration::from_secs(25)).map_err(|e| format!("{path}: {e}"))?)),
             Files::Members { path } => Ok(json!(members(Path::new(path)))),
             Files::Installed { path } => Ok(json!(installed(&Path::new(path).join("node_modules")))),
+            Files::Again => {
+                super::local::read_env_again();
+                Ok(Value::Null)
+            }
             Files::Usual => Ok(json!(usual())),
             Files::Load => Ok(json!(super::load::now()?)),
             Files::Which { name } => Ok(json!(super::local::find(name, &super::local::login_path()).map(|p| p.display().to_string()))),
@@ -470,13 +476,20 @@ mod tests {
     use super::*;
     use crate::store::TempDir;
 
+    /// Run by the next one, as a program whose environment a Mac shows. It hides that of its own, such as `sleep`.
+    #[test]
+    #[ignore]
+    fn sleeps() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
     #[test]
     #[cfg(unix)]
     fn ends_what_carries_a_mark_and_nothing_else() {
         let start = |mark: &str| {
             // Its own child gets a group of its own, as npm's scripts can.
             let mut c = std::process::Command::new("sh");
-            c.args(["-c", "setsid sleep 60 & echo $!; wait"]).env("UANOPS_TEST_MARK", mark).stdout(std::process::Stdio::piped());
+            c.args(["-c", r#"perl -MPOSIX -e 'setsid; exec @ARGV' "$0" --ignored --exact host::files::tests::sleeps > /dev/null 2>&1 & echo $!; wait"#]).arg(std::env::current_exe().unwrap()).env("UANOPS_TEST_MARK", mark).stdout(std::process::Stdio::piped());
             let mut c = c.spawn().unwrap();
             let mut line = String::new();
             std::io::BufRead::read_line(&mut std::io::BufReader::new(c.stdout.take().unwrap()), &mut line).unwrap();
@@ -486,7 +499,7 @@ mod tests {
         let ((mut a, a2), (mut b, b2)) = (start(&format!("{me}/app")), start(&format!("{me}/app-2")));
         ask::<()>(&LocalHost::new(), &Files::EndMarked { mark: format!("UANOPS_TEST_MARK={me}/app") }).unwrap();
         a.wait().unwrap();
-        let runs = |pid: i32| std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| !e.is_empty());
+        let runs = |pid: i32| crate::host::procs::one(pid as u32).is_some();
         assert!(!runs(a2) && runs(b2) && b.try_wait().unwrap().is_none());
         unsafe { libc::kill(b2, libc::SIGKILL) };
         b.wait().unwrap();

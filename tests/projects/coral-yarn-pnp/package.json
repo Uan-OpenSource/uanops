@@ -1,0 +1,17 @@
+{
+  "name": "coral-yarn-pnp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Yarn 4 with Plug'n'Play: no node_modules",
+  "scripts": {
+    "dev": "node server.js --port 4105",
+    "start": "node server.js --port 4105",
+    "build": "node build.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "4.17.1",
+    "lodash": "4.17.20"
+  },
+  "packageManager": "yarn@4.19.0"
+}

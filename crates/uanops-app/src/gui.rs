@@ -30,6 +30,8 @@ pub struct State {
     pub presses: u64,
     /// WSL distros that do not answer now.
     pub silent: Vec<String>,
+    /// Shows what a Mac shows, for a look at it elsewhere.
+    pub mac: bool,
     /// WSL distros a project can be in. Found out when the Add project form is shown.
     pub distros: Vec<String>,
     /// What is being done to a project (or a distro) right now, by id.
@@ -108,6 +110,7 @@ pub struct State {
     pub problem: Option<String>,
     pub release: live::Newer,
     pub plugins: live::Plugins,
+    pub needs: live::Needs,
     /// What holds a push back, by project.
     pub leaks: std::collections::BTreeMap<String, Vec<uanops_core::leaks::Leak>>,
     /// What UanOps did and noticed, newest first.
@@ -460,15 +463,31 @@ fn add_form(s: &mut State) {
     s.page = ui::ADD;
     s.distros = vec!["Ubuntu-24.04".into(), "Debian".into()];
     let found = uanops_core::add::Found { host: uanops_core::registry::HostId::Wsl("Debian".into()), path: "/home/me/work/orchard".into(), name: "orchard".into(), description: String::new(),
-        port: 3105, dev: "pnpm run dev".into(), build: "pnpm run build".into(), manager: "pnpm".into(), has_package: true, starts: vec![], packages: false };
+        port: 3105, dev: "pnpm run dev".into(), build: "pnpm run build".into(), manager: "pnpm".into(), has_package: true, starts: vec![], packages: false, lacks: vec![] };
     s.add.fill(found, "Client");
 }
 
+/// Two machines, one of them without all that its projects need.
+fn lacking(s: &mut State) {
+    use uanops_core::needs::{Machine, Program};
+    use uanops_core::registry::HostId;
+    let one = |name, version: Option<&str>, site, what_for| Program { name, version: version.map(String::from), site, what_for, ..Default::default() };
+    let node = |v| one("Node.js", Some(v), "https://nodejs.org", "Starts, scans and updates projects.");
+    let git = one("Git", Some("2.52.0"), "https://git-scm.com", "Shows what changed, and lets you undo an update.");
+    let npm = one("npm", Some("11.6.0"), "https://docs.npmjs.com", "Looks up updates and vulnerabilities.");
+    let what = "Installs packages and runs scripts.";
+    s.needs.all = vec![
+        Machine { host: HostId::Local, problem: None, programs: vec![node("24.11.0"), npm.clone(), git.clone()] },
+        Machine { host: HostId::Wsl("Debian".into()), problem: None, programs: vec![
+            Program { too_old_for: vec![("tidepool".into(), ">=22.12".into()), ("orchard".into(), ">=22".into())], ..node("20.9.0") }, npm, git, one("curl", Some("8.5.0"), "", "Looks up packages and versions."),
+            Program { used_by: vec!["ledger-api".into(), "orchard".into(), "marlow-studio".into()], ..one("pnpm", None, "https://pnpm.io/installation", what) }] },
+    ];
+}
 /// Nothing added yet, on a computer with or without what UanOps needs.
 fn first_run(s: &mut State, installed: bool) {
     (s.source, s.page) = (Source::Live, 0);
     s.apps.clear();
-    let program = |name, version: &str, site, what_for| uanops_core::add::Program { name, version: installed.then(|| version.into()), site, what_for };
+    let program = |name, version: &str, site, what_for| uanops_core::needs::Program { name, version: installed.then(|| version.into()), site, what_for, ..Default::default() };
     let folders: &[&str] = if installed { &["/home/me/Projects", "/home/me/Documents/GitHub"] } else { &[] };
     s.add.path = TextEdit::new(folders.first().copied().unwrap_or_default());
     s.add.ready = Some(uanops_core::add::Ready {
@@ -483,7 +502,7 @@ fn fixture_found(s: &mut State, n: usize) {
         let (name, managed) = (names[i % names.len()], ["npm", "pnpm"][i % 2]);
         let name = if i < names.len() { name.to_string() } else { format!("{name}-{}", i / names.len() + 1) };
         Found { host: Default::default(), path: format!("/home/me/Projects/{}{name}", ["", "clients/"][i % 2]), description: String::new(), port: 3000 + 10 * i as u16,
-            dev: if name.starts_with("shared") { String::new() } else { format!("{managed} run dev") }, build: String::new(), manager: managed.into(), has_package: true, starts: if i == 2 { vec!["filter.sync.clean = node tools/sync.js".into()] } else { vec![] }, packages: false, name }
+            dev: if name.starts_with("shared") { String::new() } else { format!("{managed} run dev") }, build: String::new(), manager: managed.into(), has_package: true, starts: if i == 2 { vec!["filter.sync.clean = node tools/sync.js".into()] } else { vec![] }, packages: false, lacks: vec![], name }
     }).collect();
     s.add.list(Many { host: Default::default(), folder: "/home/me/Projects".into(), found, here: 0, broken: vec![], more: false, lacking: if n == 9 { vec!["pnpm".into()] } else { vec![] } }, "Projects");
 }
@@ -519,8 +538,21 @@ pub fn run() {
     // The one build.rs puts into the exe. A window without its icon is no reason not to open.
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::args().len() == 1 && uanops_core::desktop::here() && let Some(why) = uanops_core::desktop::trouble() {
+            eprintln!("uanops: the window cannot open. {why}");
+            uanops_core::desktop::tell("UanOps cannot open", &why);
+            std::process::exit(1);
+        }
+        // The desktop finds the menu entry and its icon by this name: tools/linux/uanops.desktop.
+        rune::set_app_id(uanops_core::SLUG);
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let _ = rune::set_app_icon(include_bytes!("../assets/logo/uanops-icon-256.png").as_slice());
+    // The Dock draws an icon as it is, and those of a Mac fill 824 of 1024 points.
+    #[cfg(target_os = "macos")]
+    let _ = rune::set_app_icon(include_bytes!("../assets/logo/uanops-icon-mac-1024.png").as_slice());
     let app = rune::App::new(AppSpec::<State> {
         scenes: &[
             ("live", fixture),
@@ -594,6 +626,12 @@ pub fn run() {
                 let why = (1..=30).map(|n| format!("@tide/part-{n}: 2.{n}.0 is too new. Try again in {n} hours.")).collect::<Vec<_>>().join("\n");
                 s.patching.failed.insert(s.apps[1].id.clone(), ("Not updated", format!("Safe Chain holds back new releases, and nothing else was selected.\n{why}")));
             }),
+            ("live-update-no-gate", |s| {
+                fixture(s); s.page = 10; s.tab = 3; (s.apps[1].on, s.apps[1].ours) = (false, false);
+                s.apps[1].project = serde_json::from_value(serde_json::json!({ "id": s.apps[1].id, "name": s.apps[1].name, "path": "/x", "port": 3001, "category": "X", "gates": ["safe-chain"] })).ok();
+                let id = s.apps[1].id.clone();
+                if let Some(Ok(c)) = s.scans.get_mut(&id) { c.tools.insert("safe-chain".into(), Fared::NotInstalled); }
+            }),
             ("live-updated", |s| { fixture(s); updating(s, 2); }),
             ("live-update-broken", |s| { fixture(s); updating(s, 3); s.light = true; }),
             ("live-update-several", |s| { fixture(s); updating(s, 3); s.page = 2; s.package = Some("react".into()); }),
@@ -663,6 +701,10 @@ pub fn run() {
                 s.plugins.base = Some(Some(uanops_core::packages::now_ms() - 9 * 86_400_000)); }),
             ("live-dash-database", |s| { fixture(s); plugins(s); s.settings.rules.offline = true; s.plugins.base = Some(Some(uanops_core::packages::now_ms() - 9 * 86_400_000)); }),
             ("live-safety-database", |s| { fixture(s); (s.page, s.tab) = (10, 6); s.settings.rules.offline = true; for c in s.scans.values_mut().flatten() { c.base = Some(uanops_core::packages::now_ms() - 9 * 86_400_000); } }),
+            ("live-settings-needs", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); lacking(s); }),
+            ("live-settings-needs-light", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); lacking(s); s.light = true; }),
+            ("live-dash-needs", |s| { fixture(s); s.page = 0; lacking(s); }),
+            ("live-add-lacks", |s| { fixture(s); add_form(s); if let Some(f) = &mut s.add.found { f.lacks = vec!["pnpm is not installed there, and this project needs it. You can get it from https://pnpm.io/installation.".into(), "This project asks for Node.js >=24, and 22.21.1 is installed.".into()]; } }),
             ("live-settings-plugins", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); }),
             ("live-safety-limit", |s| { fixture(s); (s.page, s.tab) = (10, 6); (s.apps[1].on, s.apps[1].ours) = (false, false); limits(s); s.problem = Some("rule OA011".into()); }),
             ("live-safety-old-copy", |s| { fixture(s); (s.page, s.tab, s.light) = (10, 6, true); (s.apps[1].on, s.apps[1].ours) = (false, false); limits(s); s.problem = Some("rule OA008".into()); }),
@@ -686,6 +728,7 @@ pub fn run() {
             ("live-add-light", |s| { fixture(s); add_form(s); s.light = true; }),
             ("live-add-folder", |s| { fixture(s); add_form(s); s.add.found = None; s.add.problem = Some("There is no folder ~/work/orchard in Debian.".into()); s.add.path = TextEdit::new("~/work/orchard"); }),
             ("live-empty", |s| { s.source = Source::Live; s.apps.clear(); }),
+            ("live-mac", |s| { fixture(s); s.mac = true; }),
             ("live-silent", |s| { fixture(s); s.silent = vec!["Ubuntu-24.04".into()]; }),
             ("live-first-run", |s| { first_run(s, true); }),
             ("live-first-run-light", |s| { first_run(s, true); s.light = true; s.distros = vec!["Ubuntu-24.04".into(), "Debian".into()]; }),
@@ -722,6 +765,7 @@ pub fn run() {
             ui::terminal::sync(s, tx) || changed
         }),
         on_key: Some(ui::finder::on_key),
+        min_size: Some(crate::place::SMALLEST),
         ..AppSpec::new("UanOps", crate::place::SIZE, start, view)
     }).on_ime(ui::terminal::on_ime);
     // A picture or a look at the sample data has nothing to do with where the person's window is.

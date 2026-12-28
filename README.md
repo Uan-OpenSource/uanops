@@ -24,15 +24,15 @@ UanOps CE is the free Community Edition of UanOps. It starts and stops your dev 
 | | |
 |---|---|
 | Windows 11 | Projects in WSL are tested most. Projects in Windows folders work too |
-| Linux | Ubuntu 24.04 or as new. Other distributions are not tried yet |
-| Mac | Not yet |
+| Linux | Ubuntu 24.04, Debian 13, Fedora 45, or newer |
+| Mac | Experimental: tried on macOS 15 with an Intel processor, not yet on Apple silicon |
 | Package managers | npm is tested most. pnpm, Yarn and Bun work too |
 
 Rust and Python projects are planned.
 
 ## Start
 
-1. [Install UanOps](docs/manual/install.md). It is one program, without an installer or account.
+1. [Install UanOps](docs/manual/install.md). It is one program and needs no account.
 2. [Add your first project](docs/manual/start.md).
 
 The [manual](docs/manual/README.md) is also inside the app: press **F1**.
@@ -42,7 +42,7 @@ The [manual](docs/manual/README.md) is also inside the app: press **F1**.
 - **It runs code of your projects,** as you do when you type `npm run dev`. Only add projects you trust. UanOps asks first when a folder brings along its own packages or Git programs.
 - **It works on your computer.** There is no account and no usage data. To look for updates and vulnerabilities, it sends the names and versions of your packages to the npm registry. [Everything it connects to](docs/manual/install.md#what-it-connects-to).
 - **It does not commit, push or deploy by itself.**
-- **The Windows program is not signed yet,** so Windows may warn you when you first open it.
+- **The downloads are not signed yet,** so Windows may warn you when you first open UanOps. Signing costs money every year, and we plan to pay for it from [donations](#support-uanops). Until then, [compare the checksum](docs/manual/install.md#compare-the-checksum) before you open a download.
 
 ## Problems and ideas
 
@@ -50,7 +50,15 @@ Open an issue. Say which version you have (`uanops version`, or **Settings**) an
 
 We cannot take code from others yet, because the terms for that are not settled. Reports and ideas are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+Uan Software is also on [YouTube](https://www.youtube.com/@UanSoftware).
+
 To build it yourself, see [docs/building.md](docs/building.md).
+
+## Support UanOps
+
+You can support the work on UanOps through [Buy Me a Coffee](https://buymeacoffee.com/aaronuan) or [Aaron's Lyfe on Patreon](https://www.patreon.com/c/u97357122). The first goal is to sign the downloads for Windows and Mac.
+
+Contributions go to Aaron Lamb personally. They are optional and do not change what you can do with UanOps.
 
 ## Licence
 

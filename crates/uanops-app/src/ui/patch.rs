@@ -2,10 +2,11 @@
 use super::live::{ago, capital, count, open};
 use super::project::{PACKAGES, sure};
 use super::*;
-use crate::live::{Finish, finish, patch, reinstall, stop_patching};
+use crate::live::{Finish, finish, install_tool, patch, reinstall, stop_patching};
 use uanops_core::host::Cancel;
 use uanops_core::packages::{Size, Update};
 use uanops_core::patch::{Check, Checks, Patch, FAILED_ALREADY, FAILS_STILL, Reinstalled, Skipped, Stage, change, suggested, too_new};
+use uanops_core::tools::{About, Fared, GATES};
 use uanops_core::stale::{Stale, summary};
 use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
@@ -132,7 +133,14 @@ pub(super) fn tick(s: &State, x: &App, u: &Update, p: &Pal) -> El {
 
 /// How many ticked packages can be updated now.
 pub(super) fn ready(s: &State, x: &App) -> usize {
-    if x.on || s.busy.contains_key(&x.id) || !settled(s, x) { 0 } else { mine(s, &x.id).filter(|u| ticked(s, u)).count() }
+    if x.on || lacks(s, x).is_some() || s.busy.contains_key(&x.id) || !settled(s, x) { 0 } else { mine(s, &x.id).filter(|u| ticked(s, u)).count() }
+}
+
+/// The tool that has to let every install here through, when it is not there. Nothing can be updated until it is.
+pub(super) fn lacks(s: &State, x: &App) -> Option<&'static About> {
+    let gates = &x.project.as_ref()?.gates;
+    let seen = &s.scans.get(&x.id)?.as_ref().ok()?.tools;
+    GATES.iter().map(|g| g.about()).find(|g| gates.contains(g.id) && seen.get(g.id) == Some(&Fared::NotInstalled))
 }
 
 /// The security fixes that need no decision: not a new major version, not held back, on hold or too new.
@@ -147,6 +155,8 @@ pub(super) fn blocked(s: &State, x: &App) -> Option<&'static str> {
         Some("Commit or undo the last update first, on Packages.")
     } else if x.on {
         Some("Stop the project first: an install changes files the server is using.")
+    } else if lacks(s, x).is_some() {
+        Some("Safe Chain is turned on here but not installed. Install it on Packages first.")
     } else {
         s.busy.contains_key(&x.id).then_some("Working on it.")
     }
@@ -169,6 +179,15 @@ pub(super) fn update(s: &mut State, i: usize) {
 pub(super) fn bar(s: &State, x: &App, p: &Pal) -> Option<El> {
     if !settled(s, x) {
         return None;
+    }
+    if let Some(tool) = lacks(s, x).filter(|_| mine(s, &x.id).next().is_some()) {
+        let text = format!("{0} has to check every install here, but it is not installed. Install it, or turn off Check with {0} in this project's settings.", tool.name);
+        let end = match s.busy.get(tool.id) {
+            Some(doing) => row().gap(8.0).items_center().child(spinner(p)).child(body(*doing, p.text)),
+            None => primary(&format!("install-{}", tool.id), &format!("Install {}", tool.name)).on_press(move |s: &mut State| install_tool(s, tool)),
+        };
+        return Some(row().min_h(52.0).px(14.0).py(8.0).gap(12.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(body(text, p.warn).grow(1.0).shrink().wrap())
+            .child(link("project-settings".into(), "Settings", p).on_press(|s: &mut State| s.tab = super::project::SETTINGS)).child(end));
     }
     let n = mine(s, &x.id).filter(|u| ticked(s, u)).count();
     let known = s.patching.checks.as_ref().filter(|c| c.0 == x.id).and_then(|c| c.1.as_ref().ok());

@@ -57,6 +57,9 @@ pub fn open(p: &Project, with: With, chosen: (Editor, Terminal)) -> Result<Optio
     Ok(None)
 }
 
+/// Opens a web page, a link or a folder with what the person uses for it.
+const OPENS: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+
 fn companion(p: &Project, x: Companion, distro: Option<&str>) -> Result<Option<String>, String> {
     let windows = cfg!(windows);
     let folder = folder(p, distro);
@@ -114,7 +117,7 @@ fn local(p: &Project, distro: Option<&str>) -> String {
 
 /// explorer.exe passes on web addresses but drops the links of other programs without a word.
 fn opens_link(link: String, windows: bool) -> Vec<String> {
-    if windows { vec!["rundll32.exe".into(), "url.dll,FileProtocolHandler".into(), link] } else { vec!["xdg-open".into(), link] }
+    if windows { vec!["rundll32.exe".into(), "url.dll,FileProtocolHandler".into(), link] } else { vec![OPENS.into(), link] }
 }
 
 /// Without a folder in WSL: Claude Desktop ignores one in a link, in any spelling, and its own picker takes it.
@@ -202,7 +205,7 @@ fn place(p: &Project, file: &str, line: u32, editor: Editor, distro: Option<&str
 /// A folder of UanOps itself, on this machine.
 pub fn reveal(path: &std::path::Path) -> Result<(), String> {
     let mut path = path.to_string_lossy().into_owned();
-    let mut program = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+    let mut program = if cfg!(windows) { "explorer.exe" } else { OPENS };
     if let Some(d) = std::env::var("WSL_DISTRO_NAME").ok().filter(|_| !cfg!(windows)) {
         (program, path) = ("explorer.exe", format!(r"\\wsl.localhost\{d}{}", path.replace('/', r"\")));
     }
@@ -217,7 +220,7 @@ pub fn page(url: &str) -> Result<(), String> {
         return Err(format!("{url} is not a web address"));
     }
     let windows = cfg!(windows) || std::env::var_os("WSL_DISTRO_NAME").is_some();
-    let program = if windows { "explorer.exe" } else { "xdg-open" };
+    let program = if windows { "explorer.exe" } else { OPENS };
     let mut child = Command::new(program).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("could not open {program}: {e}"))?;
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -227,10 +230,10 @@ fn command(p: &Project, with: With, (editor, terminal): (Editor, Terminal), dist
     let v = |a: &[&str]| Ok(a.iter().map(|s| s.to_string()).collect());
     let url = format!("http://localhost:{}", p.port);
     match (with, distro) {
-        (With::Browser, None) if !windows => v(&["xdg-open", &url]),
+        (With::Browser, None) if !windows => v(&[OPENS, &url]),
         (With::Browser, _) => v(&["explorer.exe", &url]),
         (With::Files, Some(d)) => v(&["explorer.exe", &folder(p, Some(d))]),
-        (With::Files, None) => v(&[if windows { "explorer.exe" } else { "xdg-open" }, &p.path]),
+        (With::Files, None) => v(&[if windows { "explorer.exe" } else { OPENS }, &p.path]),
         (With::Editor, Some(d)) => v(&["cmd.exe", "/C", editor.command(), "--remote", &format!("wsl+{}", plain(d)?), &plain(&p.path)?]),
         (With::Editor, None) if windows => v(&["cmd.exe", "/C", editor.command(), &plain(&p.path)?]),
         (With::Editor, None) => v(&[editor.command(), &p.path]),
@@ -241,6 +244,7 @@ fn command(p: &Project, with: With, (editor, terminal): (Editor, Terminal), dist
         (With::Terminal, None) if terminal == Terminal::WindowsTerminal && windows => v(&["wt.exe", "-d", &p.path]),
         (With::Terminal, Some(d)) if windows => v(&["wsl.exe", "-d", d, "--cd", &p.path]),
         (With::Terminal, Some(d)) => v(&["cmd.exe", "/C", "start", "wsl.exe", "-d", &plain(d)?, "--cd", &plain(&p.path)?]),
+        (With::Terminal, None) if cfg!(target_os = "macos") && !windows => v(&["open", "-a", "Terminal", &p.path]),
         (With::Terminal, None) => v(&[if windows { "cmd.exe" } else { "x-terminal-emulator" }]),
         (With::Companion(x), _) => Err(format!("{} is not opened with one command", x.name())),
     }

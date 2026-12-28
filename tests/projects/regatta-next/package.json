@@ -1,0 +1,23 @@
+{
+  "name": "regatta-next",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Next.js with TypeScript: a browser error on purpose, and a lint script that no longer exists",
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 4108",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1 -p 4108",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.0.0",
+    "@types/react": "19.2.0",
+    "typescript": "5.9.2"
+  }
+}

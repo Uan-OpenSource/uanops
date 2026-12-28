@@ -1,5 +1,13 @@
 # When something goes wrong
 
+## UanOps does not open on Linux
+
+Run `uanops` in a terminal. If a library is missing, it names it and the command that installs it. On Ubuntu that is usually `sudo apt install libxkbcommon-x11-0`. The `.deb` and the `.rpm` bring what is needed; the `.tar.gz` does not.
+
+If an older version opens, look for a second copy: `type -a uanops` lists them. One in `~/.local/bin` may come before the installed one.
+
+It needs a desktop, so it does not open over SSH. The [commands](commands.md) work there.
+
 ## A project does not start
 
 Open its **Logs** tab and read the last lines.

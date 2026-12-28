@@ -34,7 +34,19 @@ cargo test --locked -p uanops-core -- --ignored
 tools/package.sh
 ```
 
-It works from the last commit, tags it on this computer, and writes four files to `out/packages`: Windows, Linux, the source code and `SHA256SUMS`. It stops when a licence is missing or when a file names a folder of this computer.
+It works from the last commit, tags it on this computer, and writes seven files to `out/packages`: the installer and the zip for Windows, the `.deb`, the `.rpm` and the archive for Linux, the source code and `SHA256SUMS`. It stops when a licence is missing or when a file names a folder of this computer.
+
+The app for the Mac is made on a Mac, from the source archive of this same version and with the notices that are in the other packages:
+
+```bash
+tools/build-mac.sh THIRD-PARTY-NOTICES.txt <folder>
+```
+
+Copy the `.dmg` to `out/packages` and add it to `SHA256SUMS`:
+
+```bash
+(cd out/packages && sha256sum *.dmg >> SHA256SUMS)
+```
 
 Look for secrets in what is about to be public, and read every find. The tests of `copy.rs` and `veil.rs` hold made-up keys.
 
@@ -44,13 +56,13 @@ gitleaks git .
 
 ## 4. Try the packages
 
-Not the build in `target/`, but the files that people get, each on a computer or account that never had UanOps:
+For Linux, start with `tools/try-linux-packages.sh`. Then try them by hand: not the build in `target/`, but the files that people get, each on a computer or account that never had UanOps:
 
 1. Follow [Install](manual/install.md) word by word, with the checksum.
 2. Write down what Windows says when it opens a program it does not know.
 3. Add a project, start it, stop it, scan it, install an update and undo it.
 4. Put it in place of the version before. Projects and settings have to stay.
-5. Remove it as the manual says.
+5. Remove it as the manual says. Do it once with the installer, the zip, the `.deb`, the `.rpm` and the `.dmg`.
 
 `uanops version` has to say the new number.
 
@@ -59,8 +71,8 @@ Not the build in `target/`, but the files that people get, each on a computer or
 This needs the owner's approval, which names the version, the commit and the repository.
 
 1. Push the commit and its tag.
-2. Make a release on GitHub from that tag, as a draft. Add all four files, and what the changelog says.
-3. Say at the top that it is a beta, that Windows warns about it because it is not signed, and which systems it was tested on.
+2. Make a release on GitHub from that tag, as a draft. Add all eight files, and what the changelog says.
+3. Say at the top that it is a beta, that Windows and macOS warn about it because it is not signed, and which systems it was tested on.
 4. Leave **Set as a pre-release** off. UanOps does not tell people about pre-releases.
 5. Publish it.
 

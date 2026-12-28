@@ -22,6 +22,8 @@ pub struct Form {
     pub ticks: HashSet<String>,
     /// What the chosen machine has to offer, once asked.
     pub ready: Option<Ready>,
+    /// It is being asked now.
+    pub looking: bool,
     pub asked: bool,
     /// What is under way.
     pub busy: Option<&'static str>,
@@ -103,7 +105,7 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     }
     let hint = if f.host == HostId::Local && cfg!(windows) { r"C:\Projects" } else { "~/Projects" };
     let mut form = col().w(640.0).gap(18.0);
-    if first {
+    if first && f.many.is_none() {
         form = form.child(col().key("about").gap(6.0)
             .child(body("UanOps starts and stops your Node.js projects, shows which packages are outdated or vulnerable, and updates them one project at a time, running each project's own checks.", p.text).wrap())
             .child(body("Adding a project changes nothing in its folder.", p.muted)));
@@ -129,9 +131,10 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         folder = folder.child(row);
     }
     form = form.child(folder);
-    if let Some(e) = &f.problem {
-        form = form.child(row().key("problem").child(t(e.clone(), BODY, p.bad).wrap().w(0.0).grow(1.0).shrink()));
-    }
+    // Beside what was pressed, which can be far below the folder on a small screen.
+    let problem = f.problem.as_ref().map(|e| row().key("problem").child(t(e.clone(), BODY, p.bad).wrap().w(0.0).grow(1.0).shrink()));
+    let (above, below) = if f.found.is_some() { (None, problem) } else { (problem, None) };
+    form = form.children(above);
     if let Some(m) = &f.many {
         return page(form, s, p).child(several(s, m, p));
     }
@@ -167,6 +170,10 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
             .children(found.packages.then(|| body(PACKAGES, p.text).wrap()))
             .child(row().gap(10.0).items_center().child(checkbox("trust-folder".into(), "I trust this folder".into(), on.then_some(8.0), p).on_press(|s: &mut State| s.add.trust = !s.add.trust)).child(body("I trust this folder", p.text))));
     }
+    if !found.lacks.is_empty() {
+        form = form.child(col().key("lacks").gap(6.0).px(14.0).py(12.0).radius(6.0).border(1.0, p.warn).child(t("It will not run properly yet", STRONG, p.warn))
+            .children(found.lacks.iter().map(|x| body(x.clone(), p.text).wrap())).child(body("You can add it now and install that later.", p.muted).wrap()));
+    }
     if found.packages && found.starts.is_empty() {
         form = form.child(packages("This folder already has its packages", PACKAGES, f.trust, p));
     }
@@ -176,7 +183,7 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         .child(col().gap(8.0).child(field("category", "Category, or type a new one", "", &f.category, |s| &mut s.add.category, add_project, p)).child(cats))
         .child(row().gap(12.0).child(half(field("dev", "Start command", "None", &f.dev, |s| &mut s.add.dev, add_project, p)))
             .child(half(field("build", "Build command", "None", &f.build, |s| &mut s.add.build, add_project, p))))
-        .child(row().gap(8.0).child(primary("save", f.busy.unwrap_or("Add project")).on_press(add_project)))
+        .child(row().gap(12.0).items_center().child(primary("save", f.busy.unwrap_or("Add project")).on_press(add_project)).children(below.map(|b| b.w(0.0).grow(1.0).shrink())))
         .child(t(TRUST, SMALL, p.muted).wrap());
     page(form, s, p)
 }
@@ -197,7 +204,7 @@ fn packages(title: &str, about: &str, on: bool, p: &Pal) -> El {
 fn at(s: &mut State, host: HostId) {
     if s.add.busy.is_none() {
         s.add = Form { host, ..Form::default() };
-        get_ready(s);
+        get_ready(s, false);
     }
 }
 
@@ -247,8 +254,8 @@ fn several(s: &State, m: &Many, p: &Pal) -> El {
     let label = f.busy.map_or_else(|| if on == 0 { "Add projects".into() } else { format!("Add {}", count(on, "project", "projects")) }, String::from);
     end = end.child(row().gap(12.0).items_end()
         .child(field("category", "Category", "", &f.category, |s| &mut s.add.category, add_several, p).w(220.0))
-        .child(primary("save-all", &label).h(34.0).on_press(add_several))
-        .child(row().h(34.0).items_center().child(t("UanOps then looks up their packages in the npm registry, to find updates and vulnerabilities.", SMALL, p.muted))))
+        .child(primary("save-all", &label).h(34.0).on_press(add_several)))
+        .child(t("UanOps then looks up their packages in the npm registry, to find updates and vulnerabilities.", SMALL, p.muted).wrap())
         .child(t(TRUST, SMALL, p.muted).wrap());
     let theirs = m.found.iter().filter(|f| f.packages && f.starts.is_empty()).count();
     col().key("several").grow(1.0).min_h(0.0).gap(14.0)
@@ -262,28 +269,21 @@ fn several(s: &State, m: &Many, p: &Pal) -> El {
 fn needs(s: &State, p: &Pal) -> Option<El> {
     let ready = s.add.ready.as_ref();
     let missing = ready.is_some_and(|r| r.programs.iter().any(|x| x.version.is_none()));
-    if !missing && !s.apps.is_empty() {
+    // The projects that were found need the room.
+    if !missing && (!s.apps.is_empty() || s.add.many.is_some()) {
         return None;
     }
-    let place = match &s.add.host { HostId::Local => "On this computer".into(), HostId::Wsl(d) => format!("In {d}") };
-    let mut out = panel(&place, "", p).key("needs").w(330.0);
+    // Always there, so that it is found, and in one place. Whoever installs something does not have to open UanOps again.
+    let again = if s.add.looking { spinner(p) } else { secondary("check-needs", "Check again", p).h(26.0).on_press(|s: &mut State| get_ready(s, true)) };
+    let mut out = panel_with(&super::needs::place(&s.add.host), "", Some(again), p).key("needs").w(330.0);
     let Some(ready) = ready else {
         return Some(out.child(line(p).key("looking").child(body(if s.add.problem.is_some() { "Unknown" } else { "Looking for Node.js and Git" }, p.muted))));
     };
     for x in &ready.programs {
-        let state = match &x.version {
-            Some(v) => body(if v.is_empty() { "Installed" } else { v }, p.muted),
-            None => body("Not installed", p.bad),
-        };
-        let mut about = col().key(format!("program-{}", x.name)).px(14.0).py(10.0).gap(4.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-            .child(row().gap(10.0).child(t(x.name, inter(13.5, 500.0), p.text).grow(1.0)).child(state)).child(t(x.what_for, SMALL, p.muted).wrap());
-        if x.version.is_none() {
-            let site = x.site;
-            about = about.child(row().pt(4.0).child(link(format!("get-{}", x.name), &format!("Get {}", x.name), p).on_press(move |s: &mut State| s.notice = crate::launch::page(site).err())));
-        }
-        out = out.child(about);
+        out = out.child(super::needs::program(x, 0, p));
     }
-    Some(if missing { out.child(col().px(14.0).py(10.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(body("Open UanOps again after installing.", p.text).wrap())) } else { out })
+    Some(if missing { out.child(col().px(14.0).py(10.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+        .child(body("After installing something, press Check again. UanOps can stay open.", p.text).wrap())) } else { out })
 }
 
 fn page(form: El, s: &State, p: &Pal) -> El {
@@ -295,17 +295,26 @@ fn page(form: El, s: &State, p: &Pal) -> El {
     if let Some(n) = &s.notice {
         out = out.child(row().key("notice").child(t(n.clone(), BODY, p.bad).wrap().w(0.0).grow(1.0).shrink()));
     }
-    out.child(row().key("form").gap(40.0).items_start().child(form.shrink().min_w(0.0)).children(needs(s, p)))
+    let form = row().key("form").gap(40.0).items_start().child(form.shrink().min_w(0.0)).children(needs(s, p));
+    // With several projects their list scrolls, and what is above and below it stays in view.
+    if s.add.many.is_some() { out.child(form) } else { out.child(col().key("scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(form)) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Without it everything compiles and Browse only says that it did not open. The click tests answer in its place, so they do not notice.
+    #[test]
+    fn rune_is_built_with_the_folder_window() {
+        let rune = include_str!("../../Cargo.toml").lines().find(|l| l.starts_with("rune = ")).unwrap();
+        assert!(rune.contains("\"native-file-dialog\""), "{rune}");
+    }
+
     #[test]
     fn packages_from_who_knows_where_are_asked_about() {
         let found = |n: &str, packages, starts: &[&str]| Found { host: HostId::Local, path: n.into(), name: n.into(), description: String::new(), port: 1, dev: "x".into(), build: String::new(),
-            manager: "npm".into(), has_package: true, starts: starts.iter().map(|s| s.to_string()).collect(), packages };
+            manager: "npm".into(), has_package: true, starts: starts.iter().map(|s| s.to_string()).collect(), packages, lacks: vec![] };
         let mut f = Form::default();
         f.list(Many { host: HostId::Local, folder: "/".into(), found: vec![found("bare", false, &[]), found("full", true, &[]), found("odd", true, &["a = b"])], here: 0, broken: vec![], more: false, lacking: vec![] }, "");
         let ticks = |f: &Form| { let mut t: Vec<String> = f.ticks.iter().cloned().collect(); t.sort(); t };

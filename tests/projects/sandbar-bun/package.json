@@ -1,0 +1,17 @@
+{
+  "name": "sandbar-bun",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bun, with a bun.lock",
+  "scripts": {
+    "dev": "bun server.js --port 4106",
+    "start": "bun server.js --port 4106",
+    "build": "bun build.js",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "express": "4.17.1",
+    "lodash": "4.17.20"
+  },
+  "packageManager": "bun@1.5.0"
+}

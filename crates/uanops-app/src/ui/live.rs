@@ -49,6 +49,12 @@ pub(super) fn silence(s: &State, p: &Pal) -> Option<El> {
         .child(link("silent-help".into(), "What to do", p).on_press(|s: &mut State| super::help::open(s, "trouble"))))
 }
 
+/// Above every page on a Mac.
+pub(super) fn unfit(s: &State, p: &Pal) -> Option<El> {
+    (cfg!(target_os = "macos") || s.mac).then(|| row().key("unfit").px(20.0).py(9.0).fill(p.surface).border_sides([0.0, 0.0, 1.0, 0.0], p.line)
+        .child(t(uanops_core::NEW_ON_MAC, STRONG, p.warn).wrap().w(0.0).grow(1.0).shrink()))
+}
+
 /// What went wrong last, above the page's content.
 pub(super) fn notice(s: &State, p: &Pal) -> El {
     let Some(text) = &s.notice else { return el().h(0.0) };

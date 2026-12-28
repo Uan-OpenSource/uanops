@@ -109,7 +109,7 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
             pick("reuse", "Reuse a scan for", REUSE.iter().map(|&n| (hours(n), now.reuse_hours == n, Change::Reuse(n))).collect(), p), p));
     let preparing = s.apps.iter().filter(|x| x.project.as_ref().is_some_and(|q| q.prepare != Prepare::Off)).count();
     let all = |key: &str, label: &str, what: Prepare| link(key.into(), label, p).on_press(move |s: &mut State| prepare_all(s, what));
-    let system = if cfg!(windows) { "Windows Task Scheduler" } else { "systemd" };
+    let system = if cfg!(windows) { "Windows Task Scheduler" } else if cfg!(target_os = "macos") { "launchd" } else { "systemd" };
     let schedule = panel("Schedule", "UanOps never commits or pushes by itself", p)
         .child(item("Scan every", "So newly published vulnerabilities turn up without asking.",
             pick("every", "Scan every", EVERY.iter().map(|&n| (hours(n), now.scan_hours == n, Change::Scan(n))).collect(), p), p))
@@ -134,9 +134,9 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         let on = now.has(x);
         also = also.child(item(x.name(), x.does(), switch(&format!("with-{}", x.id()), &format!("Open projects in {}", x.name()), on, Change::Companion(x, !on), p), p));
     }
-    let deploying = panel("Deploying", "", p).child(item("Vercel", "Adds a Deploys tab to projects that are linked to Vercel. Uses your own `vercel` command, signed in where the project lives.",
+    let deploying = panel("Deploying", "", p).child(item("Vercel", "Adds a Deploys tab to projects that are linked to Vercel. Uses your own vercel command, signed in where the project lives.",
         switch("vercel", "Deployments on Vercel", now.vercel, Change::Vercel(!now.vercel), p), p));
-    let program = std::env::current_exe().map_or("uanops".into(), |f| f.display().to_string());
+    let program = uanops_core::program().map_or("uanops".into(), |f| f.display().to_string());
     let mut helping = panel("Assistants", "They can look, not change", p);
     let mut give = |key: &str, name: &str, note: &str, command: String| {
         let c = command.clone();
@@ -157,11 +157,16 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         pick("theme", "Theme", vec![("Dark".into(), !s.light, Change::Light(false)), ("Light".into(), s.light, Change::Light(true))], p), p));
 
     let scans = || s.scans.values().flatten();
+    // A scan knows best, also about a copy of the person's own. Before the first one, the look for newer versions does.
+    let lacks = |id: &str| {
+        let mut seen = scans().filter_map(|c| c.tools.get(id)).filter(|f| **f != Fared::Off).peekable();
+        if seen.peek().is_some() { seen.any(|f| *f == Fared::NotInstalled) } else { !s.apps.is_empty() && s.plugins.checked && !s.plugins.checking && !s.plugins.known.contains_key(id) }
+    };
     let install = |tool: &'static uanops_core::tools::About| match s.busy.get(tool.id) {
         Some(doing) => Some(body(*doing, p.muted)),
         None if let Some(to) = s.plugins.known.get(tool.id).and_then(|x| x.to.as_ref()) =>
             Some(secondary(&format!("update-{}", tool.id), &format!("Update to {to}"), p).on_press(move |s: &mut State| update_plugin(s, tool))),
-        None if scans().any(|c| c.tools.get(tool.id) == Some(&Fared::NotInstalled)) && s.scanning.is_none() =>
+        None if lacks(tool.id) && s.scanning.is_none() =>
             Some(link(format!("install-{}", tool.id), "Install", p).on_press(move |s: &mut State| install_tool(s, tool))),
         None => None,
     };
@@ -190,9 +195,8 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     }
     let leaks: &'static uanops_core::tools::About = &uanops_core::leaks::GITLEAKS;
     // Unlike the others it has no say in a scan, so whether it is there is known from the look for newer versions.
-    let missing = now.gitleaks && s.plugins.checked && !s.plugins.checking && !s.plugins.known.contains_key(leaks.id) && !s.busy.contains_key(leaks.id);
     let end = row().gap(14.0).items_center()
-        .children(if missing { Some(link(format!("install-{}", leaks.id), "Install", p).on_press(move |s: &mut State| install_tool(s, leaks))) } else { install(leaks) })
+        .children(install(leaks).filter(|_| now.gitleaks || s.plugins.known.contains_key(leaks.id)))
         .child(tip(switch(leaks.id, "Look for secrets with Gitleaks", now.gitleaks, Change::Leaks(!now.gitleaks), p), leaks.id));
     let note = if now.gitleaks { format!("Looks for passwords and keys in your commits before every push from UanOps, and holds the push back if it finds one. It sends nothing.{}", has(leaks.id)) }
         else { "Off. Turn it on to look for passwords and keys in your commits before every push from UanOps. That downloads it from GitHub.".into() };
@@ -226,5 +230,5 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     col().px(20.0).py(18.0).gap(12.0)
         .child(row().gap(12.0).items_baseline().child(t("Settings", inter(21.0, 600.0), p.text)).child(body("For all projects. Saved as you choose.", p.muted)))
         .children(s.notice.iter().map(|_| notice(s, p)))
-        .child(col().key("choices").grow(1.0).h(0.0).scroll(ScrollSpec::default()).child(if table::narrow() { col().gap(12.0) } else { row().gap(12.0).items_start() }.child(half().child(schedule).child(checking).child(adding).child(opening).child(helping).child(deploying)).child(half().child(tools).child(options).child(alerts).child(also).child(look).child(about))))
+        .child(col().key("choices").grow(1.0).h(0.0).scroll(ScrollSpec::default()).child(if table::narrow() { col().gap(12.0) } else { row().gap(12.0).items_start() }.child(half().child(needs::settings(s, p)).child(schedule).child(checking).child(adding).child(opening).child(helping).child(deploying)).child(half().child(tools).child(options).child(alerts).child(also).child(look).child(about))))
 }

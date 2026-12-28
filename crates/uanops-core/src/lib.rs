@@ -1,8 +1,20 @@
 //! UanOps core. No UI dependency.
+/// Until people have used it on real Macs.
+pub const NEW_ON_MAC: &str = "UanOps on a Mac is new and has had little testing. Try it on a copy of a project first.";
+
+/// Where this program is, for what starts it later. Linux says "(deleted)" once a newer one was put in its place.
+pub fn program() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let now = exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map(std::path::PathBuf::from);
+    Ok(now.filter(|p| !exe.exists() && p.exists()).unwrap_or(exe))
+}
+
 pub mod add;
 pub mod agent;
 pub mod browser;
 pub mod control;
+#[cfg(target_os = "linux")]
+pub mod desktop;
 pub mod events;
 pub mod holders;
 pub mod host;
@@ -18,6 +30,7 @@ pub mod proto;
 pub mod leaks;
 pub mod lint;
 pub mod mcp;
+pub mod needs;
 pub mod record;
 pub mod registry;
 pub mod release;

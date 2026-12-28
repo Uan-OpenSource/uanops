@@ -1,0 +1,11 @@
+{
+  "name": "smuggler-npm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Has a made-up key in a commit that is not pushed yet, for Gitleaks to find",
+  "scripts": {
+    "dev": "node server.js --port 4109",
+    "start": "node server.js --port 4109",
+    "test": "node --test"
+  }
+}

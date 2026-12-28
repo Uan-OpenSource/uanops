@@ -527,7 +527,7 @@ mod tests {
         sh("git init -q; echo node_modules > .gitignore; git add .gitignore");
         assert!(settled());
         // As on a disk that does not tell them apart: committed under one name, found under the other.
-        sh("mkdir app/Node_Modules; echo x > app/Node_Modules/x; git add -f app/Node_Modules");
+        sh("git update-index --add --cacheinfo 100644,$(git hash-object -w app/node_modules/x),app/Node_Modules/x");
         assert!(!settled());
         sh("git rm -rq --cached app; echo broken > .git/index");
         assert!(!settled(), "an error is not an answer");

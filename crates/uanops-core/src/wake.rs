@@ -2,7 +2,9 @@
 //! the entry in the system never has to change, and a missed hour is made up for by the next one.
 use crate::settings::{self, Change, Settings};
 use crate::store::{JsonStore, Store, other_dir};
-use crate::{NAME, SLUG};
+#[cfg(any(not(target_os = "macos"), test))]
+use crate::NAME;
+use crate::SLUG;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -83,7 +85,76 @@ mod os {
     }
 }
 
+/// What launchd reads. It makes up for an hour the Mac slept through.
+#[cfg(any(target_os = "macos", test))]
+fn agent(label: &str, exe: &Path, dir: Option<&Path>) -> String {
+    let plain = |a: &str| a.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let line: String = std::iter::once(exe.display().to_string()).chain(arguments(dir)).map(|a| format!("    <string>{}</string>\n", plain(&a))).collect();
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{label}</string>\n  <key>ProgramArguments</key>\n  <array>\n{line}  </array>\n  <key>StartCalendarInterval</key><dict><key>Minute</key><integer>7</integer></dict>\n  <key>LowPriorityIO</key><true/>\n  <key>Nice</key><integer>10</integer>\n</dict>\n</plist>\n")
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::*;
+
+    fn label(dir: Option<&Path>) -> String {
+        format!("com.uansoftware.{SLUG}.schedule{}", suffix(dir))
+    }
+    fn file(label: &str) -> Result<PathBuf, String> {
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or("HOME is not set")?;
+        Ok(PathBuf::from(home).join("Library/LaunchAgents").join(format!("{label}.plist")))
+    }
+    /// The person's own part of launchd, there while they are logged in at the screen.
+    fn domain() -> String {
+        // SAFETY: it only answers a question.
+        format!("gui/{}", unsafe { libc::getuid() })
+    }
+    fn there(label: &str) -> bool {
+        run("launchctl", &["print", &format!("{}/{label}", domain())]).is_ok_and(|o| o.status.success())
+    }
+    pub fn is_on(dir: Option<&Path>) -> bool {
+        there(&label(dir))
+    }
+    pub fn off(dir: Option<&Path>) -> Result<(), String> {
+        let (label, file) = (label(dir), file(&label(dir))?);
+        // First the file: a stop that fails must not bring it back at the next login.
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", file.display())),
+            _ => {}
+        }
+        if there(&label) { must("launchctl", &["bootout", &format!("{}/{label}", domain())]) } else { Ok(()) }
+    }
+    /// There was no version for a Mac under the former name.
+    pub fn drop_former(_: Option<&Path>) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn on(exe: &Path, dir: Option<&Path>) -> Result<(), String> {
+        let (label, file) = (label(dir), file(&label(dir))?);
+        let folder = file.parent().unwrap_or(Path::new("/"));
+        std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&file, agent(&label, exe, dir))).map_err(|e| format!("{}: {e}", file.display()))?;
+        if there(&label) {
+            must("launchctl", &["bootout", &format!("{}/{label}", domain())])?;
+        }
+        must("launchctl", &["bootstrap", &domain(), &file.to_string_lossy()])
+    }
+    pub fn offset_ms() -> i64 {
+        local_offset_ms()
+    }
+}
+
 #[cfg(unix)]
+fn local_offset_ms() -> i64 {
+    let now = (crate::packages::now_ms() / 1000) as libc::time_t;
+    // SAFETY: it only fills in the struct, for which all zeros is a value.
+    let t = unsafe {
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut t);
+        t
+    };
+    t.tm_gmtoff as i64 * 1000
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 mod os {
     use super::*;
 
@@ -136,14 +207,7 @@ mod os {
         must("systemctl", &["--user", "enable", "--now", &format!("{name}.timer")])
     }
     pub fn offset_ms() -> i64 {
-        let now = (crate::packages::now_ms() / 1000) as libc::time_t;
-        // SAFETY: it only fills in the struct, for which all zeros is a value.
-        let t = unsafe {
-            let mut t: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&now, &mut t);
-            t
-        };
-        t.tm_gmtoff as i64 * 1000
+        local_offset_ms()
     }
 }
 pub use os::{is_on, offset_ms};
@@ -161,10 +225,16 @@ pub fn set(store: &JsonStore, on: bool) -> Result<Settings, String> {
     settings::change(store, &Change::Background(on))
 }
 fn enter(store: &JsonStore) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::program()?;
     os::on(&exe, other_dir().as_deref())?;
     os::drop_former(other_dir().as_deref())?;
     store.save_window(EXE, &exe)
+}
+/// For when this program is about to be deleted: takes the entry out of the system if it starts this very program. The
+/// setting stays, so that a later installation enters it again.
+pub fn leave(store: &JsonStore) -> Result<(), String> {
+    let mine = crate::program()?;
+    if store.load_window::<PathBuf>(EXE).is_some_and(|e| e == mine) { os::off(other_dir().as_deref()) } else { Ok(()) }
 }
 /// Enters it again when the program it starts was moved, or the entry is gone.
 pub fn mend(store: &JsonStore) -> Result<(), String> {
@@ -195,7 +265,7 @@ fn xml(exe: &Path, dir: Option<&Path>) -> String {
 "#, safe(&exe.to_string_lossy()), safe(&args.join(" ")))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 fn units(exe: &Path, dir: Option<&Path>) -> (String, String) {
     let quoted = |a: &str| format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"));
     let line: Vec<String> = std::iter::once(exe.display().to_string()).chain(arguments(dir)).map(|a| quoted(&a)).collect();
@@ -224,6 +294,12 @@ mod tests {
     fn a_unit_keeps_odd_names_whole() {
         let (service, _) = units(Path::new("/my 100%/$a\"b"), Some(Path::new("/d")));
         assert!(service.contains(r#"ExecStart="/my 100%%/$$a\"b" "schedule" "tick" "--data" "/d""#), "{service}");
+    }
+
+    #[test]
+    fn an_agent_names_the_program_and_its_folder() {
+        let x = agent("a.b", Path::new("/Tom & Jo/uanops"), Some(Path::new("/d")));
+        assert!(x.contains("<string>/Tom &amp; Jo/uanops</string>\n    <string>schedule</string>\n    <string>tick</string>\n    <string>--data</string>\n    <string>/d</string>"), "{x}");
     }
 
     #[test]

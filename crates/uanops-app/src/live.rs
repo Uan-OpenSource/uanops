@@ -4,6 +4,7 @@ use crate::ui::project::{Log, OUTPUT, log_shown};
 use crate::gui::{Source, State};
 use crate::ui::patch::Step;
 use crate::ui::table::Sorts;
+use uanops_core::needs::Machine;
 use uanops_core::notices::{self, Kind, Mark, Notices};
 use crate::ui::{ADD, App, DEPENDENCIES, DETAIL, LOGS, PATCHES, SECURITY};
 use uanops_core::events::{Area, Event, told};
@@ -80,6 +81,24 @@ pub struct Plugins {
     /// The report being made.
     pub saving: Option<Paper>,
 }
+/// What the machines with projects need, and whether it is there.
+#[derive(Debug, Default)]
+pub struct Needs {
+    pub looking: bool,
+    pub all: Vec<Machine>,
+    /// The projects it was last looked at for.
+    asked: Option<Vec<String>>,
+}
+/// Looks in the background. `again` also finds what was installed since UanOps opened.
+pub fn check_needs(s: &mut State, again: bool) {
+    let Some(link) = s.link.as_ref().filter(|_| !s.needs.looking) else { return };
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    let projects: Vec<Project> = s.apps.iter().filter_map(|a| a.project.clone()).collect();
+    s.needs.asked = Some(projects.iter().map(|p| p.id.clone()).collect());
+    s.needs.looking = true;
+    std::thread::spawn(move || post.send(Msg::Needs(uanops_core::needs::look(&hosts, &projects, again))));
+}
+
 /// Under this name CVE Lite's database is busy.
 pub const BASE: &str = "cve-lite-database";
 /// Looks at how old CVE Lite's database is.
@@ -440,6 +459,7 @@ enum Msg {
     Based(Result<(), String>),
     /// Where it was saved.
     Paper(Result<String, String>),
+    Needs(Vec<Machine>),
     Plugins(BTreeMap<&'static str, Plugin>, Vec<String>, bool),
     /// The answer about newer releases, and whether the person asked.
     Release(Result<Option<Release>, String>, bool),
@@ -834,6 +854,11 @@ pub fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
             check_plugins(s, false);
             check_base(s);
         }
+        // Another project can need something else.
+        let now = s.apps.iter().filter_map(|a| a.project.as_ref()).map(|p| &p.id);
+        if !s.apps.is_empty() && !s.needs.looking && !s.needs.asked.as_ref().is_some_and(|a| a.iter().eq(now)) {
+            check_needs(s, false);
+        }
         read_details(s);
         if s.page == DETAIL && s.tab == crate::ui::project::DEPLOYS && s.apps.get(s.sel).and_then(|a| s.deploys.lists.get(&a.id)).is_some_and(|l| l.as_ref().is_ok_and(|l| l.iter().any(|d| matches!(d.stage, Stage::Building | Stage::Waiting)))) {
             deployments(s, s.sel);
@@ -865,7 +890,7 @@ fn apply(s: &mut State, m: Msg) {
             s.filter = s.filter.min(f.cats.len());
             (s.source, s.apps, s.cats) = (Source::Live, f.apps, f.cats);
             if s.apps.is_empty() && !s.add.asked {
-                get_ready(s);
+                get_ready(s, false);
             }
             // The first look at what was just added.
             if !s.fresh.is_empty() && s.fresh.iter().all(|id| s.apps.iter().any(|a| a.id == *id)) {
@@ -963,6 +988,7 @@ fn apply(s: &mut State, m: Msg) {
                 Err(e) => s.notice = Some(format!("No report was saved. {}", capital(&e))),
             }
         }
+        Msg::Needs(all) => (s.needs.looking, s.needs.all) = (false, all),
         Msg::Plugins(known, failed, asked) => {
             (s.plugins.checking, s.plugins.checked) = (false, failed.is_empty());
             s.plugins.known = known;
@@ -1139,6 +1165,7 @@ fn apply(s: &mut State, m: Msg) {
         }
         Msg::Shell(id, r) => crate::ui::terminal::began(s, id, r),
         Msg::Ready(host, r) => if s.add.host == host {
+            s.add.looking = false;
             match r {
                 Ok(r) => {
                     if let (true, true, Some(f)) = (s.add.path.text.is_empty(), s.add.busy.is_none(), r.folders.first()) {
@@ -1990,17 +2017,18 @@ fn find_distros(s: &State) {
 
 pub fn open_add(s: &mut State) {
     (s.page, s.notice, s.add) = (ADD, None, Default::default());
-    get_ready(s);
+    get_ready(s, false);
 }
 
 /// Asks the chosen machine what is installed and where projects may be. This starts a distro that is not running.
-pub fn get_ready(s: &mut State) {
+pub fn get_ready(s: &mut State, again: bool) {
     s.add.asked = true;
     find_distros(s);
     let Some(link) = &s.link else { return };
     let (post, hosts, host) = (link.post.clone(), link.hosts.clone(), s.add.host.clone());
+    s.add.looking = true;
     std::thread::spawn(move || {
-        let r = add::ready(&hosts, &host);
+        let r = add::ready(&hosts, &host, again);
         post.send(Msg::Ready(host, r))
     });
 }

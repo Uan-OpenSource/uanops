@@ -87,6 +87,9 @@ pub const USAGE: &str = "usage: uanops <command>
   schedule run [--now]                        do what is due; --now does everything that is turned on
   vercel list <id> [--json]                   the latest deployments of a project that is linked to Vercel
   vercel deploy <id> [--production]           send its folder as it is, and wait until Vercel has built it
+  check [--json]                              whether Node.js, Git and the package managers your projects use are there;
+                                              ends with 1 when one is missing or too old
+  check --has <program>                       whether this computer has node, npm, git, curl, pnpm, yarn or bun
   tidy [--json]                               what takes space and can be made again, on every machine with projects
   tidy <id>... --yes                          removes these; the ids are in the list
   hosts list [--json]                         this machine and its WSL distros
@@ -97,6 +100,9 @@ pub const USAGE: &str = "usage: uanops <command>
 
 /// 0 when done, 1 when it failed, 2 when the command line was wrong.
 pub fn main(verb: fn(&[String]) -> Result<(), Fail>, args: &[String]) -> i32 {
+    if cfg!(target_os = "macos") {
+        eprintln!("uanops: {}\n", uanops_core::NEW_ON_MAC);
+    }
     match verb(args) {
         Ok(()) => 0,
         Err(Fail::Usage(e)) => {
@@ -118,6 +124,52 @@ impl From<String> for Fail {
     fn from(e: String) -> Self {
         Self::Failed(e)
     }
+}
+
+/// What UanOps needs, on each machine with projects.
+pub fn check(args: &[String]) -> Result<(), Fail> {
+    if let [has, name] = args && has == "--has" {
+        return if uanops_core::needs::has(name)? { println!("{name} is there"); Ok(()) } else { Err(Fail::Failed(format!("{name} is not installed"))) };
+    }
+    let json = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => false,
+        ["--json"] => true,
+        _ => return Err(Fail::Usage("expected `check` or `check --json`".into())),
+    };
+    let store = JsonStore::new(data_dir()?);
+    let all = uanops_core::needs::look(&Hosts::new(AGENT), &store.load_registry()?.projects, false);
+    if json {
+        println!("{}", json!(all));
+    }
+    let mut wrong = false;
+    for m in &all {
+        wrong |= m.problem.is_some() || m.programs.iter().any(|p| p.version.is_none() || !p.too_old_for.is_empty());
+        if json {
+            continue;
+        }
+        println!("{}", match &m.host { HostId::Local => "This computer".into(), HostId::Wsl(d) => d.clone() });
+        if let Some(e) = &m.problem {
+            println!("  could not look there: {e}");
+        }
+        for p in &m.programs {
+            println!("  {:<9} {}", p.name, match p.version.as_deref() { None => format!("not installed. Get it from {}", p.site), Some("") => "installed".into(), Some(v) => v.into() });
+            if p.version.is_none() && !p.used_by.is_empty() {
+                println!("            used by {}", p.used_by.join(", "));
+            }
+            for (who, range) in &p.too_old_for {
+                println!("            {who} asks for {range}, which is newer");
+            }
+        }
+    }
+    #[cfg(all(target_os = "linux", feature = "gui"))]
+    if let Some(why) = uanops_core::desktop::trouble() {
+        // Of no use on a computer without a desktop, where only the commands are used.
+        wrong |= uanops_core::desktop::here();
+        if !json {
+            println!("The window\n  {why}");
+        }
+    }
+    if wrong { Err(Fail::Failed("not everything UanOps and your projects need is there".into())) } else { Ok(()) }
 }
 
 pub fn tidy(args: &[String]) -> Result<(), Fail> {
@@ -175,7 +227,7 @@ pub fn mcp(args: &[String]) -> Result<(), Fail> {
         return Err(Fail::Usage("`mcp` takes nothing else".into()));
     }
     if std::io::stdin().is_terminal() {
-        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let program = uanops_core::program()?;
         eprintln!("An assistant starts this by itself. To add it to Claude Code:\n\n  {}", uanops_core::mcp::command(&program.display().to_string(), false));
         return Ok(());
     }
@@ -534,6 +586,8 @@ pub fn schedule(args: &[String]) -> Result<(), Fail> {
             println!("{}", if words[0] == "on" { "The system now runs what is due every hour, also while no window is open." } else { "Only an open window keeps to the schedule now." });
             return Ok(());
         }
+        // Only for the uninstaller.
+        ["leave"] => return Ok(wake::leave(&store)?),
         ["status"] => {
             let (s, projects) = (store.load_settings()?, store.load_registry()?.projects);
             let entered = wake::is_on(uanops_core::store::other_dir().as_deref());

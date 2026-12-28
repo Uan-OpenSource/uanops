@@ -140,6 +140,34 @@ pub fn started(child: &Child) -> u64 {
     (at.dwHighDateTime as u64) << 32 | at.dwLowDateTime as u64
 }
 
+/// The environment a program would get if it were started now, by the person rather than by us. Empty when Windows does not say.
+pub fn fresh_env() -> Vec<(String, String)> {
+    use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
+    use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    let mut token = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } == 0 {
+        return Vec::new();
+    }
+    let token = Handle(token);
+    let mut block = null_mut();
+    if unsafe { CreateEnvironmentBlock(&mut block, token.0, 0) } == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // `NAME=value`, each with a zero at its end, and one more after the last.
+    let mut at = block as *const u16;
+    unsafe {
+        while *at != 0 {
+            let len = (0..).take_while(|&i| *at.add(i) != 0).count();
+            let one = String::from_utf16_lossy(std::slice::from_raw_parts(at, len));
+            out.extend(one.split_once('=').filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())));
+            at = at.add(len + 1);
+        }
+        DestroyEnvironmentBlock(block);
+    }
+    out
+}
+
 /// Changes with every sign-in, and signing out ends every server.
 pub fn session() -> String {
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics};

@@ -53,6 +53,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("check") => std::process::exit(cli::main(cli::check, &args[1..])),
         Some("tidy") => std::process::exit(cli::main(cli::tidy, &args[1..])),
         Some("mcp") => std::process::exit(cli::main(cli::mcp, &args[1..])),
         Some("projects") => std::process::exit(cli::main(cli::projects, &args[1..])),

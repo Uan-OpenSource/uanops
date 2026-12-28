@@ -2126,7 +2126,7 @@ esac
     }
     impl Rig {
         fn sh(&self, script: &str) -> String {
-            let out = std::process::Command::new("sh").args(["-c", script]).current_dir(self.tmp.0.join("app")).output().unwrap();
+            let out = std::process::Command::new("sh").args(["-c", &crate::store::script(script)]).current_dir(self.tmp.0.join("app")).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
         }
@@ -2191,14 +2191,14 @@ echo 'PAGES:{{"browser":"B","pages":[{{"path":"/","status":200,"problems":["old 
         std::fs::write(&bin, r#"#!/bin/sh
 [ "$1" = overrides ] || { echo '{"type":"scan.started","ts":"2026-01-01T00:00:00Z"}' > "$CVE_LITE_AUDIT_LOG"; echo '{"complete":true,"findings":[],"overrideFindings":[]}' > cve-lite-scan-1.json; exit 0; }
 fix='{"op":"remove","path":"/overrides/old"}'
-case "$*" in *--fix*) sed -i '/"overrides"/d' "$2/package.json"
+case "$*" in *--fix*) sed -i.old '/"overrides"/d' "$2/package.json" && rm "$2/package.json.old"
   echo '{"type":"oa.fix.applied","ts":"2026-01-01T00:00:01Z","ruleId":"OA009","package":"old","patches":['$fix']}' > "$CVE_LITE_AUDIT_LOG"
   echo '{"findings":[],"fixReport":{"appliedPatches":[{"ruleId":"OA009","package":"old","patches":['$fix']}]}}';;
 *) grep -q '"overrides"' "$2/package.json" || fix=
   echo '{"findings":[{"ruleId":"OA009","package":{"name":"old"},"fix":{"type":"rfc6902","patch":['$fix']}},{"ruleId":"OA006","package":{"name":"x"},"fix":{"tier":"proposed","patch":[{"op":"relocate"}]}},{"ruleId":"OA011","package":{"name":"y"}}]}';;
 esac
 "#).unwrap();
-        r.sh("chmod +x ../host/tools/cve-lite/node_modules/.bin/cve-lite; sed -i 's/^    \"dependencies\"/    \"overrides\": { \"old\": \">=2\" },\\n&/; s/~1.0.0/~1.2.0/' package.json; ../bin/npm install; git commit -qam Two");
+        r.sh("chmod +x ../host/tools/cve-lite/node_modules/.bin/cve-lite; sed -i 's/^    \"dependencies\"/    \"overrides\": { \"old\": \">=2\" },\\\n&/; s/~1.0.0/~1.2.0/' package.json; ../bin/npm install; git commit -qam Two");
     }
 
     #[test]
@@ -2866,13 +2866,13 @@ esac
     fn only_the_lockfile_in_use_counts() {
         let r = rig();
         // Not in Git, but it is not npm's either.
-        r.sh("touch -d '1 hour ago' bun.lock");
+        r.sh("touch -t 202001010000 bun.lock");
         assert_eq!(there(&r.host, &r.p), ["package.json", "package-lock.json"]);
         revertible(&r.host, &r.p).unwrap();
         // This one npm keeps up to date too.
-        r.sh("rm bun.lock; touch -d '1 hour ago' yarn.lock");
+        r.sh("rm bun.lock; touch -t 202001010000 yarn.lock");
         assert!(revertible(&r.host, &r.p).unwrap_err().contains("yarn.lock is not in git"));
-        r.sh("touch -d '1 hour ago' package-lock.json; touch yarn.lock; git add yarn.lock .gitignore; echo x > .pnp.cjs; git add -f .pnp.cjs; git commit -qm Zero");
+        r.sh("touch -t 202001010000 package-lock.json; touch yarn.lock; git add yarn.lock .gitignore; echo x > .pnp.cjs; git add -f .pnp.cjs; git commit -qm Zero");
         assert_eq!(there(&r.host, &r.p), ["package.json", "package-lock.json", "yarn.lock"]);
         assert!(revertible(&r.host, &r.p).unwrap_err().contains("packages in Git"));
     }

@@ -140,6 +140,9 @@ pub fn data_dir() -> Result<PathBuf, String> {
     if cfg!(windows) {
         return var("APPDATA").map(|d| usual(&d, crate::NAME, crate::FORMER_NAME)).ok_or_else(|| "APPDATA is not set".into());
     }
+    if cfg!(target_os = "macos") {
+        return var("HOME").map(|h| usual(&h.join("Library/Application Support"), crate::NAME, crate::FORMER_NAME)).ok_or_else(|| "HOME is not set".into());
+    }
     var("XDG_DATA_HOME")
         .or_else(|| var("HOME").map(|h| h.join(".local/share")))
         .map(|d| usual(&d, crate::SLUG, crate::FORMER_SLUG))
@@ -362,6 +365,13 @@ impl Store for JsonStore {
 }
 
 /// A port nothing uses. Below those the system gives out by itself: one of those can be taken again before the test uses it.
+/// Has a Mac's `sed -i` and `wc` do as those of Linux.
+#[cfg(test)]
+pub(crate) fn script(text: &str) -> String {
+    let own = if cfg!(target_os = "macos") { "sed() { if [ \"$1\" = -i ]; then shift; command sed -i '' \"$@\"; else command sed \"$@\"; fi; }\nwc() { command wc \"$@\" | tr -d ' '; }\n" } else { "" };
+    format!("{own}{text}")
+}
+
 #[cfg(test)]
 pub(crate) fn free_port() -> u16 {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

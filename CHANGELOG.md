@@ -2,6 +2,53 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
+## 0.1.29 - 2026-12-27
+
+### Fixed
+- The installer for Windows fills its progress bar when it is done, and no longer stands still with a **Next** button before its last page.
+
+## 0.1.28 - 2026-12-27
+
+### Added
+- UanOps works on a Mac: it starts, follows and stops projects, shows how busy the computer is, opens the browser, folders and Terminal, installs Gitleaks and runs scheduled scans. It is little tested, which it also says itself.
+- There is an app for the Mac, in a `.dmg`, for Intel and Apple silicon. `tools/build-mac.sh` makes it.
+
+### Changed
+- The window cannot be made so small that buttons get out of reach.
+- The README and the install guide say that the downloads are not signed yet, why, and what to do until then.
+- **Settings** offers to install CVE Lite and Safe Chain as soon as UanOps has looked for them. Before, that took a scan.
+- When Safe Chain is turned on for a project but not installed, **Packages** says so and offers to install it. Before, **Update** only failed.
+- The manual says what to do when UanOps does not open on Linux, and has the commands to find, add and stop projects.
+
+## 0.1.27 - 2026-12-27
+
+### Added
+- Packages for Linux: a `.deb` for Ubuntu, Debian and Mint, and an `.rpm` for Fedora. They bring what UanOps needs and put it in the menu.
+- If a library for the window is missing on Linux, UanOps says which one and how to install it, also when it was started from a menu. `uanops check` names it too.
+- Whoever builds UanOps on a Mac is told, in the window and in the terminal, that it cannot manage projects there yet. The build guide says why.
+
+### Fixed
+- On a small screen, the form for a new project scrolls. Before, **Add project** could be out of reach.
+- On a small screen, the list of found projects shows more than one of them, and the text below it is no longer cut off.
+- On Linux, the desktop knows the window as UanOps instead of Rune.
+
+## 0.1.26 - 2026-12-27
+
+### Fixed
+- **Browse** opens the folder window when you add a project. Before, it only said that the window did not open.
+
+## 0.1.25 - 2026-12-27
+
+### Added
+- An installer for Windows. It installs UanOps for you only, without administrator rights, puts it in the Start menu and under **Installed apps**, and says when Node.js or Git is missing. The zip is still there.
+- **Settings > What UanOps needs** lists Node.js, Git, curl and the package managers your projects use, on each machine with projects. **Check again** also finds what you installed while UanOps was open.
+- The dashboard says when one of them is missing, or when Node.js is older than a project asks for. So does **Add project**.
+- `uanops check` says the same in a terminal.
+- The first screen always has **Check again**, for Node.js and Git installed while UanOps is open.
+
+### Changed
+- A project that cannot start because npm, pnpm, Yarn, Bun or Node.js is missing says so, and where to get it.
+
 ## 0.1.24 - 2026-12-27
 
 ### Added

@@ -10,7 +10,10 @@ On Windows, a terminal does not wait for UanOps, so its prompt can come back bef
 
 ```
 uanops projects list --status
+uanops projects find <folder> --add
+uanops projects add <folder>
 uanops projects start <project>
+uanops projects stop <project>
 uanops projects logs <project>
 uanops projects browser <project>
 ```
@@ -36,6 +39,14 @@ uanops tools report <project> html > report.html
 `patches commit-all` commits every finished update, and `patches overrides` fixes the overrides that can be fixed without you choosing something. `patches lint` sets up Biome where the lint script cannot run. They only show what they would do until you add `--yes`. `tools run gitleaks` looks for secrets in the commits that are not pushed yet, and with `--all` in every commit. `tools database` says how old CVE Lite's own database is; add `--host wsl:<distro>` for projects in WSL. `tools report` also writes `sarif`, `cyclonedx` and `spdx`.
 
 `projects set <project> hold <package>` leaves a package out of updates, and `release` instead of `hold` takes it back in.
+
+## What is missing
+
+```
+uanops check
+```
+
+It lists what UanOps and your projects need on each machine, such as Node.js, Git and pnpm, and ends with 1 when something is missing or too old. `uanops check --has git` asks about one program on this computer.
 
 ## For scripts
 

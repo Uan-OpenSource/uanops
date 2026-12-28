@@ -1,0 +1,16 @@
+{
+  "name": "shipwreck-npm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "npm, broken on purpose: a test fails and the server crashes after 20 seconds",
+  "scripts": {
+    "dev": "node server.js --port 4107",
+    "start": "node server.js --port 4107",
+    "build": "node build.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "4.17.1",
+    "lodash": "4.17.20"
+  }
+}

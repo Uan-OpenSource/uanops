@@ -20,6 +20,10 @@ The core also has its unit tests run on Windows: `cargo xwin test -p uanops-core
 - **WSL or Windows:** the journeys with `--windows`.
 - **Before a release:** every journey three times in a row on both systems, from the same commit, then a round by hand with the finished package.
 
+## The packages for Linux
+
+`tools/try-linux-packages.sh` installs the finished `.deb` and `.rpm` on a clean Debian and a clean Fedora in containers, opens the window on a virtual screen and removes them again. It also checks that UanOps names the libraries that are missing there. It does not replace a round by hand on a real desktop.
+
 ## Journeys
 
 A journey does what a person does: open the app, press, type, wait, read. Then it checks the result **outside** the window: the file, the commit, the port, the process. What the window says is no proof.

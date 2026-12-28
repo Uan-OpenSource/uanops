@@ -23,6 +23,7 @@ pub mod trail;
 mod logo;
 mod notices;
 pub mod logs;
+mod needs;
 pub mod safety;
 mod security;
 mod settings;
@@ -167,12 +168,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         _ => dashboard(s, &p),
     };
     trail::buttons(row()).w_full().fill(p.page).child(sidebar(s))
-        .child(col().w(0.0).grow(1.0).shrink().h_full().children(tips::banner(s, &p)).children(live::silence(s, &p)).children(trail::bar(s, &p)).child(page.grow(1.0).min_h(0.0).w_full()))
+        .child(col().w(0.0).grow(1.0).shrink().h_full().children(tips::banner(s, &p)).children(live::unfit(s, &p)).children(live::silence(s, &p)).children(trail::bar(s, &p)).child(page.grow(1.0).min_h(0.0).w_full()))
         .children(commit::view(s, &p)).children(finder::view(s, &p))
 }
 
 /// The frame is ink in both themes.
 const SIDEBAR: f32 = 200.0;
+/// A Mac draws the buttons of the window over its top left corner.
+const UNDER_BUTTONS: f32 = 42.0;
+
 fn sidebar(s: &State) -> El {
     let (dim, edge) = (c(0x9ba3af), c(0x2e343e));
     let mut nav = col().gap(2.0);
@@ -212,7 +216,7 @@ fn sidebar(s: &State) -> El {
         }
         nav = nav.child(tips::beside(item, &format!("nav-{i}")));
     }
-    col().w(SIDEBAR).min_w(SIDEBAR).h_full().px(16.0).py(18.0).gap(18.0).fill(c(0x0e1014)).border_sides([0.0, 1.0, 0.0, 0.0], edge)
+    col().w(SIDEBAR).min_w(SIDEBAR).h_full().px(16.0).pt(if cfg!(target_os = "macos") || s.mac { UNDER_BUTTONS } else { 18.0 }).pb(18.0).gap(18.0).fill(c(0x0e1014)).border_sides([0.0, 1.0, 0.0, 0.0], edge)
         .child(row().px(10.0).child(logo::wordmark(22.0)))
         .child(tips::beside(row().key("find").h(32.0).px(10.0).items_center().radius(6.0).border(1.0, edge).hover(Color::srgba(0xffffff14))
             .focusable(true).role("button").label("Search or run").shortcut_hint("Ctrl+K").on_press(finder::show)

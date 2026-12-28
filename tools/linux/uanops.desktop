@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=UanOps CE
+GenericName=Local projects
+Comment=Keep your local Node.js projects running and patched
+Exec=uanops
+Icon=uanops
+Terminal=false
+Categories=Development;
+Keywords=node;npm;packages;updates;security;server;
+StartupNotify=false
+StartupWMClass=uanops

@@ -1,41 +1,8 @@
 //! The processes of a server on Unix: everything in the session its shell leads.
+pub use super::super::procs::boot_id;
+use super::super::procs::{self, Proc};
 use super::{Left, Record};
 use std::process::{Child, Command};
-
-pub fn boot_id() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().into()
-}
-
-/// One line of `/proc/<pid>/stat`.
-pub struct Proc {
-    pub pid: u32,
-    pub group: u32,
-    pub session: u32,
-    ticks: u64,
-    cpu_ticks: u64,
-    rss_pages: u64,
-}
-
-pub fn parse_stat(text: &str) -> Option<Proc> {
-    // The command name is in brackets and may itself hold spaces and brackets.
-    let (head, rest) = (text.split_once(' ')?.0, text.rsplit_once(')')?.1);
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    let n = |i: usize| f.get(i)?.parse::<u64>().ok();
-    // A zombie has already ended; it only waits to be reaped. With more than one thread only its first has: the others still
-    // hold its port, for a moment after a kill.
-    if matches!(*f.first()?, "Z" | "X") && n(17)? <= 1 {
-        return None;
-    }
-    Some(Proc { pid: head.parse().ok()?, group: n(2)? as u32, session: n(3)? as u32, ticks: n(19)?, cpu_ticks: n(11)? + n(12)?, rss_pages: n(21)? })
-}
-
-pub fn procs() -> Vec<Proc> {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
-    dir.flatten()
-        .filter(|e| e.file_name().as_encoded_bytes()[0].is_ascii_digit())
-        .filter_map(|e| parse_stat(&std::fs::read_to_string(e.path().join("stat")).ok()?))
-        .collect()
-}
 
 pub fn another_boot(r: &Record) -> bool {
     !r.boot.is_empty() && r.boot != boot_id()
@@ -43,30 +10,28 @@ pub fn another_boot(r: &Record) -> bool {
 
 /// What is left of a server, or nothing if its pid now belongs to something else.
 fn members<'a>(r: &Record, all: &'a [Proc]) -> Vec<&'a Proc> {
-    if r.pid <= 1 || another_boot(r) || all.iter().any(|p| p.pid == r.pid && p.ticks != r.ticks) {
+    if r.pid <= 1 || another_boot(r) || all.iter().any(|p| p.pid == r.pid && p.began != r.ticks) {
         return Vec::new();
     }
     // The leader may be gone while its children run on; none of them can be older than it.
-    all.iter().filter(|p| p.session == r.pid && p.ticks >= r.ticks).collect()
+    all.iter().filter(|p| p.session == r.pid && p.began >= r.ticks).collect()
 }
 
 pub type All = Vec<Proc>;
 pub fn all() -> All {
-    procs()
+    procs::all()
 }
 pub fn left(r: &Record, all: &All) -> Left {
     let left = members(r, all);
-    let sys = |what| unsafe { libc::sysconf(what) }.max(1) as u64;
-    let page_kb = (sys(libc::_SC_PAGESIZE) / 1024).max(1);
     Left {
         alive: !left.is_empty(),
-        memory_kb: left.iter().map(|p| p.rss_pages * page_kb).sum(),
-        cpu_ms: left.iter().map(|p| p.cpu_ticks).sum::<u64>() * 1000 / sys(libc::_SC_CLK_TCK),
+        memory_kb: left.iter().map(|p| p.memory_kb).sum(),
+        cpu_ms: left.iter().map(|p| p.cpu_ms).sum(),
     }
 }
 
 fn signal(r: &Record, sig: i32) {
-    let all = procs();
+    let all = procs::all();
     let left = members(r, &all);
     unsafe {
         if left.iter().any(|p| p.group == r.pid) {
@@ -91,7 +56,7 @@ pub fn force(r: &Record) {
 pub fn launch(cmd: &mut Command, r: &mut Record) -> std::io::Result<Child> {
     let child = cmd.spawn()?;
     r.pid = child.id();
-    r.ticks = std::fs::read_to_string(format!("/proc/{}/stat", r.pid)).ok().and_then(|t| parse_stat(&t)).map_or(0, |p| p.ticks);
+    r.ticks = procs::one(r.pid).map_or(0, |p| p.began);
     Ok(child)
 }
 
