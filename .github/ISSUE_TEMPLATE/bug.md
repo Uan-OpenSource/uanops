@@ -17,8 +17,8 @@ labels: bug
 
 ### Where
 - UanOps version: <!-- Settings, under UanOps -->
-- UanOps runs on: <!-- Windows 11, Ubuntu 24.04, ... -->
-- The project is in: <!-- a Windows folder, WSL (which distro), Linux -->
+- UanOps runs on: <!-- Windows 11, Ubuntu 24.04, macOS 15 on Apple silicon, ... -->
+- The project is in: <!-- a Windows folder, WSL (which distro), Linux, a Mac -->
 - Package manager: <!-- npm, pnpm, Yarn or Bun, and its version -->
 - Node.js version:
 

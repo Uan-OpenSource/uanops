@@ -9,6 +9,8 @@
 - **Tab** and **Enter**: go through the buttons and press one.
 - **Esc**: close a list or leave the tooltips.
 
+On a Mac, press **Command** where this manual says **Ctrl**, and **Option** for **Alt**.
+
 ## Where you are
 
 The bar at the top shows the way to the page you are on, such as Projects, the project and its tab. Press a name to go there. The arrows before it go back to where you were, and forward again.

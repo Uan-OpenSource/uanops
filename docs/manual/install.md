@@ -118,7 +118,7 @@ Private packages have names too. If those must not leave your company, do not sc
 1. Finish or undo updates that are being installed, then close UanOps. Your servers keep running.
 2. Run the new installer. It puts the new version in the same place. With the zip or the archive, put the new program in place of the old one. A new `.deb` or `.rpm` is installed like the first one.
 
-Your projects and settings stay. The helper in WSL is replaced by itself. **Check for a new version** in the sidebar tells you when there is one, but not about beta versions.
+Your projects and settings stay. The helper in WSL is replaced by itself. **Check for a new version** in the sidebar tells you when there is one.
 
 ## Remove
 

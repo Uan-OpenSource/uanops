@@ -2,14 +2,11 @@
 
 ## Report a problem
 
-**Do not open a public issue for something that could be used to attack people.** Report it privately:
-
-- **On GitHub:** if this repository's **Security** tab has **Report a vulnerability**, use that. Only you and the maintainers see the report.
-- **If you are testing UanOps before its release:** tell the person who sent it to you, in a private message.
+**Do not open a public issue for something that could be used to attack people.** Report it privately: open this repository's **Security** tab on GitHub and choose **Report a vulnerability**. Only you and the maintainers see the report.
 
 Please include:
 
-- the version (`uanops version`, or **Settings**), and whether it runs on Windows or Linux
+- the version (`uanops version`, or **Settings**), and whether it runs on Windows, Linux or a Mac
 - what someone could do with it, and what they need for that
 - the steps, on an invented project if you can
 
@@ -39,6 +36,6 @@ UanOps runs commands in your projects, reads their files and shows what they pri
 - **Someone who already controls your account** can read UanOps's settings and change them.
 - **A vulnerability in one of your own packages.** UanOps shows those; report them to the makers of the package.
 - **A problem in CVE Lite, Safe Chain, npm or another tool UanOps runs.** Report it to that project. If the way UanOps uses the tool causes it, report it here.
-- **A Windows warning about an unknown publisher.** The program is not signed yet. Compare its checksum as the [install guide](docs/manual/install.md) describes.
+- **A warning from Windows or macOS about an unknown publisher.** The program is not signed yet. Compare its checksum as the [install guide](docs/manual/install.md) describes.
 
 If you are not sure, report it privately.

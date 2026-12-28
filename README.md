@@ -1,12 +1,17 @@
 # UanOps CE
 
+[![Newest version](https://img.shields.io/github/v/release/Uan-OpenSource/uanops?label=release)](https://github.com/Uan-OpenSource/uanops/releases)
+[![Licence: AGPL v3](https://img.shields.io/badge/licence-AGPL_v3-blue)](LICENSE)
+![Windows, Linux, Mac experimental](https://img.shields.io/badge/platforms-Windows_%7C_Linux_%7C_Mac_(experimental)-blue)
+![Status: beta](https://img.shields.io/badge/status-beta-orange)
+
 Keep all your local Node.js projects running and patched, from one desktop app.
 
 ![The dashboard, with invented projects](docs/images/dashboard.png)
 
 UanOps CE is the free Community Edition of UanOps. It starts and stops your dev servers, finds outdated and vulnerable packages, and installs updates in the project's own folder. It runs the project's checks before and after, tells you what an update broke, and can put everything back. You decide what gets committed.
 
-**This is an early version, and there is no public download yet.** Use it on projects that are in Git.
+**This is a beta.** Download it from the [releases page](https://github.com/Uan-OpenSource/uanops/releases), and try it first on a project that is in Git.
 
 ## What it does
 
@@ -17,7 +22,25 @@ UanOps CE is the free Community Edition of UanOps. It starts and stops your dev 
 - **Housekeeping:** see what takes up space and remove what can be made again.
 - **Command line and assistants:** most of it also works as a command, and an assistant such as Claude Code can look at your projects.
 
-![Updates of one project, with invented packages](docs/images/updates.png)
+## What it looks like
+
+Every project and package in these pictures is invented.
+
+**Choose updates.** A fix that another package holds back says why:
+
+![Updates of one project](docs/images/updates.png)
+
+**See what an update did** before you commit it, or undo it:
+
+![A finished update with its checks, and the buttons to undo or commit it](docs/images/finished.png)
+
+**Catch a secret** before it is pushed, with Gitleaks turned on:
+
+![A push that was held back because of two possible secrets](docs/images/secrets.png)
+
+**Free some space** by removing what can be made again:
+
+![Housekeeping, with build output, installed packages and caches](docs/images/housekeeping.png)
 
 ## Where it works
 
@@ -42,7 +65,7 @@ The [manual](docs/manual/README.md) is also inside the app: press **F1**.
 - **It runs code of your projects,** as you do when you type `npm run dev`. Only add projects you trust. UanOps asks first when a folder brings along its own packages or Git programs.
 - **It works on your computer.** There is no account and no usage data. To look for updates and vulnerabilities, it sends the names and versions of your packages to the npm registry. [Everything it connects to](docs/manual/install.md#what-it-connects-to).
 - **It does not commit, push or deploy by itself.**
-- **The downloads are not signed yet,** so Windows may warn you when you first open UanOps. Signing costs money every year, and we plan to pay for it from [donations](#support-uanops). Until then, [compare the checksum](docs/manual/install.md#compare-the-checksum) before you open a download.
+- **The downloads are not signed yet,** so Windows and macOS warn you when you first open UanOps. Signing costs money every year, and we plan to pay for it from [donations](#support-uanops). Until then, [compare the checksum](docs/manual/install.md#compare-the-checksum) before you open a download.
 
 ## Problems and ideas
 

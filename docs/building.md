@@ -16,7 +16,7 @@ The first build takes a few minutes, because it includes all of Rune.
 
 ## On a Mac
 
-There is no Mac download yet, but UanOps can be built on a Mac and used there. It is new and has had little testing, which it also says itself. It was tried on macOS 15 on an Intel processor. For Apple silicon the core is only known to compile.
+The Mac version is experimental, which it also says itself. It was tried on macOS 15 on an Intel processor. The app is built for Apple silicon too, but nobody has run it there yet.
 
 Install Apple's command line tools with `xcode-select --install` and Rust from rustup.rs, then:
 

@@ -2,6 +2,11 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
+## Next
+
+### Changed
+- The README, the manual and the pages about security and contributing are up to date with the first public version. The manual says which keys to press on a Mac.
+
 ## 0.1.29 - 2026-12-27
 
 ### Fixed
