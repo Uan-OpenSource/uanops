@@ -16,7 +16,7 @@ UanOps CE is the free Community Edition of UanOps. It starts and stops your dev 
 ## What it does
 
 - **Run:** start, stop and restart projects, with their output, crashes and errors from the browser in one place.
-- **Update:** one project or many. Types, tests, build and the site's own pages are checked before and after. Undo restores the files as they were.
+- **Update:** one project or many. Types, tests, build and the site's own pages are checked before and after. Undo restores the files as they were. UanOps asks before an install script that is new to a project runs on your computer.
 - **Security:** known vulnerabilities in all your projects, what fixes them, and what holds a fix back. [CVE Lite](https://github.com/OWASP/cve-lite-cli) and [Safe Chain](https://github.com/AikidoSec/safe-chain) can be added, and [Gitleaks](https://github.com/gitleaks/gitleaks) can look for passwords and keys before a push.
 - **Git:** choose files, commit, push, and open pull requests.
 - **Housekeeping:** see what takes up space and remove what can be made again.

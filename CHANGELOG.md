@@ -67,8 +67,8 @@ The last number goes up by one with every build that someone gets: 0.1.17, 0.1.1
 - **Settings > New projects** has port ranges. Projects you add get a free port from these, unless they name one themselves. Also as `settings set ports 4100-4199`.
 
 ### Changed
-- With pnpm, Yarn and Bun, a vulnerable package that another one brings in is now fixed by updating that other one, as with npm. An override is used only where no such update exists within the same major version. (#19)
-- In a small window, the buttons and tabs of a project go on to the next line instead of being cut off, **Overview** and **Git** put their panels below each other, lists leave out less useful columns, and the lower part of the sidebar stays in view. (#18)
+- With pnpm, Yarn and Bun, a vulnerable package that another one brings in is now fixed by updating that other one, as with npm. An override is used only where no such update exists within the same major version.
+- In a small window, the buttons and tabs of a project go on to the next line instead of being cut off, **Overview** and **Git** put their panels below each other, lists leave out less useful columns, and the lower part of the sidebar stays in view.
 - This edition is called UanOps CE, for Community Edition. The program is still `uanops`, and projects and settings stay where they are.
 - **Check for a new version** looks at the public repository, once that has releases.
 
