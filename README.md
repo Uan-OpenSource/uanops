@@ -9,6 +9,8 @@ Keep all your local Node.js projects running and patched, from one desktop app.
 
 ![The dashboard, with invented projects](docs/images/dashboard.png)
 
+**[▶ Watch UanOps in two minutes](https://www.youtube.com/watch?v=nVfQpv4tXp4)** on YouTube
+
 UanOps CE is the free Community Edition of UanOps. It starts and stops your dev servers, finds outdated and vulnerable packages, and installs updates in the project's own folder. It runs the project's checks before and after, tells you what an update broke, and can put everything back. You decide what gets committed.
 
 **This is a beta.** Download it from the [releases page](https://github.com/Uan-OpenSource/uanops/releases), and try it first on a project that is in Git.
