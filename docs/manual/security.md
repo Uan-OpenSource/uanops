@@ -72,7 +72,7 @@ Open a vulnerability to see **Used in**: the files of your project that import t
 
 ## The change log
 
-CVE Lite keeps a record of what it checks and fixes. UanOps saves it for each project, and adds what became of each update: installed, put back, undone or committed. Press **Change log** beside CVE Lite on the project's **Security** tab. **Open its folder** shows the file, with one JSON object on each line.
+CVE Lite keeps a record of what it checks and fixes. UanOps saves it for each project, and shows it in one list with what UanOps did itself: updates installed, put back, undone or committed. Press **Change log** beside CVE Lite on the project's **Security** tab. **Open its folder** shows CVE Lite's file, with one JSON object on each line. The list is also under **Logs**, then **Changes**, even without CVE Lite. See [Updates](updates.md).
 
 The log stays on this computer. It grows to about 8 MB for each project, then the oldest part goes.
 

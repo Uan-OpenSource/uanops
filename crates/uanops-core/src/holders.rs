@@ -80,7 +80,7 @@ fn within(op: &str, word: &str, v: [u64; 3]) -> Option<bool> {
 }
 
 /// Whether a step is one that packages do not promise to survive: a new major, or a new minor before 1.0.
-pub(crate) fn leap(from: &str, to: &str) -> bool {
+pub fn leap(from: &str, to: &str) -> bool {
     let ([a, b, _], [x, y, _]) = (version(from).0, version(to).0);
     a != x || a == 0 && b != y
 }

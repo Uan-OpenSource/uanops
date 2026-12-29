@@ -7,6 +7,13 @@ use std::cell::Cell;
 thread_local! {
     /// Tooltips on (F2): what has one answers at once, and is marked while the pointer is on it. And whether the theme is light.
     static SHOWN: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// Whether keys go by the names of a Mac.
+    static MAC: Cell<bool> = const { Cell::new(cfg!(target_os = "macos")) };
+}
+
+/// What to call keys: as on Windows and Linux, or as on a Mac.
+pub(super) fn keys<'a>(other: &'a str, mac: &'a str) -> &'a str {
+    if MAC.get() { mac } else { other }
 }
 
 /// Whether the theme is light, for controls that are made without a palette.
@@ -17,12 +24,19 @@ pub(super) fn light() -> bool {
 /// Before each view is made.
 pub fn begin(s: &State, cx: &mut Cx<State>) {
     SHOWN.set((s.explain, s.light));
+    MAC.set(cfg!(target_os = "macos") || s.mac);
     let mut look = HelpLook::system(true);
     (look.fill, look.ink, look.ring) = (c(0x262c35), paper(), Some((1.0, c(0x465061))));
     (look.radius, look.padding, look.font, look.max_w) = (6.0, [10.0, 7.0], inter(12.5, 450.0).lh(18.0), Some(290.0));
     (look.delay, look.on_focus) = (Some(if s.explain { 0.0 } else { 0.45 }), s.explain);
     cx.help_look(look);
 }
+
+/// The lines that name keys, for a Mac.
+const MAC_TIPS: &[(&str, &str)] = &[
+    ("go-back", "Back to where you were. Also Option and the left arrow, or the back button of your mouse."),
+    ("go-forward", "Forward again, after going back. Also Option and the right arrow."),
+];
 
 /// By key; `x-*` is for all that start with `x-`.
 #[rustfmt::skip]
@@ -96,6 +110,10 @@ const TIPS: &[(&str, &str)] = &[
     ("script-all", "Your answer then holds for every project in UanOps."),
     ("script-forget-*", "Forgets this answer, so that UanOps asks again."),
     ("scripts-go", "Tries again, now with your answers."),
+    ("builds-main", "This project does what the main Settings say, also when you change them."),
+    ("builds-ask", "Nothing runs before you have seen the command and allowed it."),
+    ("builds-manager", "Scripts run as they would if you installed in a terminal. With Safe Chain on, packages are checked first."),
+    ("builds-never", "Nothing runs a command when UanOps installs packages. You can run what is missing yourself in a terminal."),
     ("panel Install scripts", "What you allowed or refused packages to run on your computer when they are installed."),
     ("fix-reinstall", "Installs exactly what the lockfile says and runs the checks. The lockfile stays as it is."),
     ("update-*", "Replaces UanOps's own copy of this tool. If the new version does not work, the old one comes back."),
@@ -137,6 +155,7 @@ const TIPS: &[(&str, &str)] = &[
     ("tab-0", "What needs attention, scripts, recent commits and details."),
     ("tab-1", "What the server prints, what UanOps did with this project, and what the last update printed."),
     ("log-server", "What the project's server prints, and errors from the browser."),
+    ("log-changes", "Every update, what it changed, which checks ran, and what was undone or committed."),
     ("log-activity", "What UanOps did with this project: starts, updates, commits, crashes."),
     ("log-update", "What the package manager and the checks printed during the last update."),
     ("tab-2", "Changes, commits, branches and stashes."),
@@ -162,6 +181,8 @@ const TIPS: &[(&str, &str)] = &[
     ("browse", "Choose the folder."),
     ("usual-*", "Uses this folder."),
     ("find-projects", "Looks through this folder for Node.js projects."),
+    ("add-waiting", "Adds the folders you ticked. Their Git settings can then run programs."),
+    ("leave-waiting", "Does not add these. You can copy the list again later."),
     ("copy-list", "Copies the projects registered with UanOps inside this distro."),
     ("trust-folder", "Tick this only if you know where the folder came from."),
     ("trust-packages", "Tick this if you ran the install yourself, or know who did."),
@@ -225,10 +246,19 @@ const TIPS: &[(&str, &str)] = &[
     ("deploy-production", "Sends the folder as it is, uncommitted changes too, and replaces the live site. Asks once more."),
     ("deployment-*", "Opens this deployment in your browser."),
     ("deployments-again", "Asks Vercel for the latest deployments."),
+    ("link-vercel", "Lists your projects on Vercel, to choose the one this folder belongs to."),
+    ("not-on-vercel", "Stops saying this. You can turn it on again in the project's Settings."),
+    ("on-vercel", "Whether UanOps says that the folder is not linked to Vercel."),
+    ("team-*", "Shows the projects of this team."),
+    ("site-*", "Links the folder to this project. Nothing is deployed, and nothing changes on Vercel."),
+    ("link-cancel", "Leaves the folder as it is."),
     // Lists
     ("all-jobs", "Shows everything that needs attention, or only the first few."),
     ("open-project", "Opens the page of the project whose output this is."),
     ("in-everything", "Looks for this name in all packages, not only in those of the filter."),
+    ("choose-*", "Updates this project too when you press the button below."),
+    ("find-package", "A name, name@version, or the CVE or GHSA number of a vulnerability."),
+    ("on-advisory", "Opens its description in your browser."),
     ("see-updates", "Opens this package on Patches."),
     ("on-npm", "Opens the package's page on npmjs.com."),
     ("read-all", "Marks every notification as read. They stay on the list."),
@@ -272,6 +302,9 @@ const TIPS: &[(&str, &str)] = &[
 
 /// What is said about a control.
 pub fn of(key: &str) -> Option<&'static str> {
+    if MAC.get() && let Some((_, text)) = MAC_TIPS.iter().find(|(k, _)| *k == key) {
+        return Some(text);
+    }
     let find = |k: &str| TIPS.iter().find(|(x, _)| *x == k).map(|(_, text)| *text);
     let mut start = key;
     find(key).or_else(|| loop {
@@ -317,6 +350,18 @@ mod tests {
         assert_eq!(of("hold-@types/react-dom"), of("hold-zod"));
         assert_ne!(of("run-cve-lite"), of("run-cve-lite-3"));
         assert!(of("nothing-3").is_none() && of("nothing").is_none());
+    }
+
+    #[test]
+    fn what_names_a_key_names_that_of_a_mac_too() {
+        let pc = |t: &str| t.contains("Ctrl") || t.contains("Alt ");
+        let named: Vec<_> = TIPS.iter().filter(|(_, t)| pc(t)).map(|(k, _)| *k).collect();
+        assert_eq!(named, MAC_TIPS.iter().map(|(k, _)| *k).collect::<Vec<_>>());
+        assert!(MAC_TIPS.iter().all(|(_, t)| !pc(t) && t.len() < 150 && t.ends_with('.')));
+        MAC.set(true);
+        assert_eq!((of("go-back"), keys("Ctrl K", "⌘K")), (Some(MAC_TIPS[0].1), "⌘K"));
+        MAC.set(false);
+        assert!(of("go-back").is_some_and(pc) && keys("Ctrl K", "⌘K") == "Ctrl K");
     }
 
     /// The buttons of the real screens, as they are written in the source.

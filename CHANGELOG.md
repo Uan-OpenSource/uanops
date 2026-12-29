@@ -2,6 +2,26 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
+## 0.1.32 - 2026-12-28
+
+### Added
+- Settings has a choice for install scripts: **Ask me**, as before, **Same as my package manager**, or **Never run**, which also leaves out the scripts of packages you allowed and the project's own. Each project can follow it or have its own. By command: `settings set install-scripts` and `projects set <id> install-scripts`.
+- Every download has its SHA-256 checksum in a file of its own, next to `SHA256SUMS` with all of them.
+
+## 0.1.31 - 2026-12-28
+
+### Added
+- Look for a vulnerability across all projects: type its CVE or GHSA number on **Dependencies** or after **Ctrl K**. It says which projects are affected, which have a version that is not, and for which that is unknown. By command: `uanops packages find <number>`. AI assistants can ask too.
+- **Ctrl K** finds packages. **Dependencies** shows the newest version of a package, and updates it in the projects you tick.
+- Every project has a history of its changes, with or without CVE Lite: **Logs**, then **Changes**. Each update says what went from which version to which, and which checks passed, failed or did not run. What was undone, put back, committed and reinstalled is there too. By command: `uanops patches changes`.
+- With Vercel turned on, a project whose folder is not linked says so on its Overview, and **Link to Vercel** lets you choose the project from your teams. It leaves `.env.local` and Git alone, unlike `vercel link`. **Not on Vercel** hides it. By command: `uanops vercel link`.
+
+### Fixed
+- Projects taken over from a file (`projects import`) or from WSL (**Copy project list**) are checked like those you add by hand. If the Git settings of a folder start programs, or cannot be checked, that project waits for your answer and nothing looks at it before. The others are added.
+- The check of a folder's Git settings also covers submodules in subfolders, such as `libs/chart`, and submodules of submodules.
+- Looking at a project never starts a Git hook. `git diff` could start one.
+- On a Mac, the search box, the terminal and the tooltips name the keys of a Mac, such as ⌘K.
+
 ## 0.1.30 - 2026-12-28
 
 ### Added

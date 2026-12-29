@@ -16,7 +16,7 @@ UanOps CE is the free Community Edition of UanOps. It starts and stops your dev 
 ## What it does
 
 - **Run:** start, stop and restart projects, with their output, crashes and errors from the browser in one place.
-- **Update:** one project or many. Types, tests, build and the site's own pages are checked before and after. Undo restores the files as they were. UanOps asks before an install script that is new to a project runs on your computer.
+- **Update:** one project or many. Types, tests, build and the site's own pages are checked before and after. Undo restores the files as they were. UanOps asks before an install script that is new to a project runs on your computer. If you prefer, it does what your package manager would, or never runs one.
 - **Security:** known vulnerabilities in all your projects, what fixes them, and what holds a fix back. [CVE Lite](https://github.com/OWASP/cve-lite-cli) and [Safe Chain](https://github.com/AikidoSec/safe-chain) can be added, and [Gitleaks](https://github.com/gitleaks/gitleaks) can look for passwords and keys before a push.
 - **Git:** choose files, commit, push, and open pull requests.
 - **Housekeeping:** see what takes up space and remove what can be made again.
@@ -68,6 +68,8 @@ The [manual](docs/manual/README.md) is also inside the app: press **F1**.
 - **The downloads are not signed yet,** so Windows and macOS warn you when you first open UanOps. Signing costs money every year, and we plan to pay for it from [donations](#support-uanops). Until then, [compare the checksum](docs/manual/install.md#compare-the-checksum) before you open a download.
 
 ## Problems and ideas
+
+See the [roadmap](https://github.com/Uan-OpenSource/uanops/issues/1) for what is coming, and say there what you need most.
 
 Open an issue. Say which version you have (`uanops version`, or **Settings**) and remove passwords and tokens from what you paste. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 

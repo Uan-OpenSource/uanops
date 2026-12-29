@@ -9,7 +9,7 @@
 - **Tab** and **Enter**: go through the buttons and press one.
 - **Esc**: close a list or leave the tooltips.
 
-On a Mac, press **Command** where this manual says **Ctrl**, and **Option** for **Alt**.
+On a Mac, press **Command** where this manual says **Ctrl**, and **Option** for **Alt**. Only **Ctrl Tab** in the terminal stays the same, because **Command Tab** switches between apps.
 
 ## Where you are
 

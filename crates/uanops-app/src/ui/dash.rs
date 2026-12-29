@@ -158,7 +158,7 @@ fn jobs(s: &State, p: &Pal) -> Vec<Job> {
     // The same package can ask in many projects, and one answer can do for all.
     let mut asks: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
     for (i, x) in s.apps.iter().enumerate() {
-        for (name, _) in x.project.iter().flat_map(uanops_core::builds::waiting) {
+        for (name, _) in x.project.iter().flat_map(|q| uanops_core::builds::waiting(q, s.settings.rules.build_rule)) {
             asks.entry(name).or_default().push(i);
         }
     }

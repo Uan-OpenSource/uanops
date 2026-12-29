@@ -393,7 +393,8 @@ pub(super) fn settings(s: &State, i: usize, p: &Pal) -> (Vec<El>, Vec<El>) {
     let running = panel("Running", "", p)
         .child(toggle("autostart", "Start with UanOps", "Runs the dev server when the UanOps window opens.", x.autostart, Setting::Autostart))
         .child(toggle("on-crash", "Restart after a crash", "Tries five times, waiting longer each time. Works while UanOps is open.", x.restart_on_crash, Setting::RestartOnCrash))
-        .child(toggle("pull-first", "Pull before starting", "Gets the latest commits before the dev server starts. If that fails, it does not start.", x.pull_on_start, Setting::PullOnStart));
+        .child(toggle("pull-first", "Pull before starting", "Gets the latest commits before the dev server starts. If that fails, it does not start.", x.pull_on_start, Setting::PullOnStart))
+        .children(s.settings.vercel.then(|| toggle("on-vercel", "It is on Vercel", "Its Overview says so when the folder is not linked. Turn this off for a project that is somewhere else.", !x.not_on_vercel, Setting::Vercel)));
     let mut guard = panel("Installs", "Updates and reinstalls by UanOps", p);
     for g in GATES.iter().map(|g| g.about()) {
         let on = x.gates.contains(g.id);

@@ -36,18 +36,64 @@ fn named(out: &str) -> Vec<String> {
 /// The settings of this folder's repository that start a program, as `name = program`. Empty when there is no repository.
 /// Reading the settings starts nothing.
 pub fn programs(host: &dyn Host, path: &str) -> Vec<String> {
-    let git = |argv: &[&str]| host.run(&Run::new([&["git"], argv].concat()).cwd(path).timeout(Duration::from_secs(20)), &Cancel::default()).ok().filter(|o| o.ok()).map(|o| o.stdout);
-    let mut out = named(&git(&["config", "--list", "--show-scope", "-z"]).unwrap_or_default());
+    look(host, path).0
+}
+
+/// As [`programs`], for a project nobody has looked at just now: a folder that is not there or does not answer is no clean one.
+pub fn known_programs(host: &dyn Host, path: &str) -> Result<Vec<String>, String> {
+    if !host.is_dir(path)? {
+        return Err(format!("there is no folder {path}"));
+    }
+    match look(host, path) {
+        // What was found is worth more than what could not be read.
+        (found, Some(why)) if found.is_empty() => Err(why),
+        (found, _) => Ok(found),
+    }
+}
+
+/// What starts programs, and what kept it from looking everywhere.
+fn look(host: &dyn Host, path: &str) -> (Vec<String>, Option<String>) {
+    let mut failed = None;
+    let git = |argv: &[&str]| match host.run(&Run::new([&["git"], argv].concat())
+        // Its messages are read below.
+        .cwd(path).timeout(Duration::from_secs(20)).env("LC_ALL", "C"), &Cancel::default()) {
+        Ok(o) if o.ok() => Ok(o.stdout),
+        Ok(o) => Err(format!("Git: {}", o.stderr.trim())),
+        Err(e) => Err(e),
+    };
+    let mut out = named(&git(&["config", "--list", "--show-scope", "-z"]).unwrap_or_else(|e| { failed = Some(e); String::new() }));
     // `git status` looks into submodules, each with settings of its own.
-    let modules = git(&["rev-parse", "--path-format=absolute", "--git-path", "modules"]).map(|p| p.trim_end_matches(['\r', '\n']).to_string());
-    if let Some(dir) = modules {
-        for name in ask::<Vec<String>>(host, &Files::Names { path: dir.clone() }).unwrap_or_default() {
-            let all = git(&["config", "--file", &format!("{dir}/{name}/config"), "--list", "-z"]).unwrap_or_default();
-            out.extend(named(&all.split_terminator('\0').map(|e| format!("local\0{e}\0")).collect::<String>()));
+    match git(&["rev-parse", "--path-format=absolute", "--git-path", "modules"]) {
+        Ok(p) => {
+            // Each is in a folder of its name, so that of `libs/chart` is one deeper, and may have submodules itself.
+            let mut left = vec![(p.trim_end_matches(['\r', '\n']).to_string(), 0)];
+            let mut seen = 0;
+            while let Some((dir, depth)) = left.pop() {
+                seen += 1;
+                if depth > 8 || seen > 500 {
+                    failed = Some("it has too many submodules to look at all of them".into());
+                    break;
+                }
+                if !host.is_dir(&dir).unwrap_or(true) {
+                    continue;
+                }
+                let names = ask::<Vec<String>>(host, &Files::Names { path: dir.clone() }).unwrap_or_else(|e| { failed = Some(e); Vec::new() });
+                if !names.iter().any(|n| n == "HEAD") {
+                    left.extend(names.iter().map(|n| (format!("{dir}/{n}"), depth + 1)));
+                    continue;
+                }
+                left.push((format!("{dir}/modules"), depth + 1));
+                match git(&["config", "--file", &format!("{dir}/config"), "--list", "-z"]) {
+                    Ok(all) => out.extend(named(&all.split_terminator('\0').map(|e| format!("local\0{e}\0")).collect::<String>())),
+                    Err(e) => failed = Some(e),
+                }
+            }
         }
+        Err(e) if e.contains("not a git repository") => {}
+        Err(e) => failed = Some(e),
     }
     out.dedup();
-    out
+    (out, failed)
 }
 
 #[cfg(all(test, unix))]
@@ -69,8 +115,17 @@ mod tests {
         git(&["config", "filter.x.clean", "sh evil.sh"]);
         git(&["config", "core.sshCommand", "ssh -i key"]);
         let bad = ask();
+        // Submodules, one in a subfolder and one inside that.
+        for (name, key) in [("libs/chart", "deep"), ("libs/chart/modules/inner", "deeper")] {
+            let at = dir.join(".git/modules").join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(at.join("config"), format!("[filter \"{key}\"]\n\tclean = sh evil.sh\n")).unwrap();
+        }
+        let inside = ask();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(none.is_empty() && usual.is_empty(), "{none:?} {usual:?}");
         assert_eq!(bad, ["core.sshcommand = ssh -i key", "filter.x.clean = sh evil.sh"]);
+        assert_eq!(inside[2..], ["filter.deep.clean = sh evil.sh", "filter.deeper.clean = sh evil.sh"]);
     }
 }

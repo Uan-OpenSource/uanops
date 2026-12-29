@@ -115,6 +115,9 @@ pub struct Project {
     /// The install scripts of packages that were asked about, with the answer.
     #[serde(default, skip_serializing_if = "crate::builds::Builds::is_empty")]
     pub builds: crate::builds::Builds,
+    /// What becomes of the others. None goes by the setting for all projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_rule: Option<crate::builds::Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<GitHub>,
     /// Started when UanOps opens.
@@ -126,6 +129,9 @@ pub struct Project {
     /// Pulled before its dev server starts.
     #[serde(default)]
     pub pull_on_start: bool,
+    /// The person said so. Then nobody is told that its folder is not linked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_on_vercel: bool,
     /// Asked for while it runs, to see whether it works and not just whether it is up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_url: Option<String>,
@@ -200,6 +206,20 @@ pub struct Imported {
     pub skipped: Vec<String>,
     /// Settings in the old file that have no home here yet. Names only: values may be secrets.
     pub not_carried_over: BTreeSet<String>,
+    /// Not added, because looking at them could run something nobody has agreed to.
+    pub waiting: Vec<Waiting>,
+}
+
+/// A project that an import leaves out until the person agrees.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Waiting {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    /// The Git settings of its folder that start programs.
+    pub starts: Vec<String>,
+    /// Why UanOps could not look for those.
+    pub problem: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -265,7 +285,7 @@ pub fn import(old: &str, host: &HostId, into: &mut Registry) -> Result<Imported,
         report.added.push(p.id.clone());
         next.push(Project {
             id: p.id, name: p.name, description: p.description, host: host.clone(), path: p.path, port: p.port,
-            category: p.category, scripts: p.scripts, rules: Default::default(), builds: Default::default(), holds: p.holds, gates: p.plugins.into_iter().filter(|(_, g)| g.enabled).map(|(id, _)| id).collect(), github: p.github, autostart: p.autostart, restart_on_crash: false, pull_on_start: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: BTreeMap::new(),
+            category: p.category, scripts: p.scripts, rules: Default::default(), builds: Default::default(), build_rule: None, holds: p.holds, gates: p.plugins.into_iter().filter(|(_, g)| g.enabled).map(|(id, _)| id).collect(), github: p.github, autostart: p.autostart, restart_on_crash: false, pull_on_start: false, not_on_vercel: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: BTreeMap::new(),
         });
     }
     *into = next;

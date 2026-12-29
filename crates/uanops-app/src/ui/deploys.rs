@@ -2,8 +2,9 @@
 use super::live::{ago, count};
 use super::project::sure;
 use super::*;
-use crate::live::{deploy, deployments};
-use uanops_core::vercel::{Deployment, Stage, log_id};
+use crate::live::{deploy, deployments, find_sites, find_teams, link_site, set};
+use uanops_core::control::Setting;
+use uanops_core::vercel::{Deployment, Site, Stage, Team, log_id};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -13,6 +14,76 @@ pub struct Deploys {
     pub loading: HashSet<String>,
     /// What is being deployed from here, and whether to production.
     pub now: HashMap<String, bool>,
+    /// Choosing which project on Vercel a folder belongs to.
+    pub linking: Option<Linking>,
+}
+
+#[derive(Default)]
+pub struct Linking {
+    /// The project's id.
+    pub id: String,
+    pub teams: Vec<Team>,
+    pub team: usize,
+    /// None while Vercel is asked.
+    pub sites: Option<Vec<Site>>,
+    pub problem: Option<String>,
+    pub find: rune::TextEdit,
+    /// It is being linked now.
+    pub busy: bool,
+}
+
+/// On Overview, for a folder that is not linked. Without it, nothing would say why there is no Deploys tab.
+pub(super) fn unlinked(s: &State, i: usize, p: &Pal) -> Option<El> {
+    const MOST: usize = 8;
+    let x = &s.apps[i];
+    let project = x.project.as_ref().filter(|x| s.settings.vercel && !x.not_on_vercel)?;
+    if linked(s, &project.id).is_some() {
+        return None;
+    }
+    let out = panel("Vercel", "Not linked", p);
+    let mut card = col().px(14.0).pb(14.0).gap(10.0);
+    let Some(l) = s.deploys.linking.as_ref().filter(|l| l.id == x.id) else {
+        return Some(out.child(card.child(body("UanOps cannot tell which project on Vercel this folder belongs to, so it has no Deploys tab.", p.muted).w(310.0).wrap())
+            .child(row().gap(8.0).child(link("link-vercel".into(), "Link to Vercel", p).on_press(move |s: &mut State| find_teams(s, i)))
+                .child(link("not-on-vercel".into(), "Not on Vercel", p).on_press(move |s: &mut State| set(s, i, Setting::Vercel(false)))))));
+    };
+    if l.teams.len() > 1 {
+        let mut teams = row().gap(6.0).flex_wrap();
+        for (n, team) in l.teams.iter().enumerate() {
+            teams = teams.child(super::add::choice(format!("team-{n}"), &team.name, l.team == n, p).h(26.0).px(11.0).on_press(move |s: &mut State| find_sites(s, n)));
+        }
+        card = card.child(teams);
+    }
+    let mut rows = col();
+    match &l.sites {
+        _ if l.problem.is_some() => card = card.child(body(crate::live::capital(l.problem.as_ref()?), p.bad).w(310.0).wrap()),
+        None => card = card.child(row().gap(10.0).items_center().child(spinner(p)).child(body("Asking Vercel", p.muted))),
+        Some(all) if all.is_empty() => card = card.child(body("This team has no projects on Vercel.", p.muted)),
+        Some(all) => {
+            let want = l.find.text.trim().to_lowercase();
+            let fits: Vec<&Site> = all.iter().filter(|x| x.name.to_lowercase().contains(&want)).collect();
+            card = card.child(body("Which one is it?", p.text));
+            if all.len() > MOST {
+                card = card.child(super::add::field("find-site", "Find by name", "", &l.find, |s| &mut s.deploys.linking.get_or_insert_default().find, |_| {}, p).w(310.0));
+            }
+            for site in fits.iter().take(MOST) {
+                let one = (*site).clone();
+                rows = rows.child(line(p).child(col().w(0.0).grow(1.0).shrink().child(body(site.name.clone(), p.text).truncate())
+                        .children((!site.url.is_empty()).then(|| t(site.url.trim_start_matches("https://").to_string(), SMALL, p.muted).truncate())))
+                    .children((!l.busy).then(|| link(format!("site-{}", site.name), "Link", p).on_press(move |s: &mut State| link_site(s, i, one.clone())))));
+            }
+            if fits.len() > MOST {
+                rows = rows.child(line(p).child(body(format!("{} more. Type a part of the name.", fits.len() - MOST), p.muted)));
+            } else if fits.is_empty() {
+                rows = rows.child(line(p).child(body("None with that name.", p.muted)));
+            }
+        }
+    }
+    let end = if l.busy { row().gap(10.0).items_center().child(spinner(p)).child(body("Linking", p.muted)) } else {
+        row().gap(8.0).children(l.problem.is_some().then(|| link("link-vercel".into(), "Try again", p).on_press(move |s: &mut State| find_teams(s, i))))
+            .child(link("link-cancel".into(), "Cancel", p).on_press(|s: &mut State| s.deploys.linking = None))
+    };
+    Some(out.child(card).child(rows).child(row().px(14.0).py(12.0).child(end)))
 }
 
 /// The name of the open project on Vercel.

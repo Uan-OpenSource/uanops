@@ -3,7 +3,10 @@ use super::live::{count, notice, open, progress, severity_color, capital};
 use super::table::{cell, room, sort, th, widths, words};
 use super::*;
 use crate::live::scan;
-use uanops_core::packages::{Used, compare};
+use std::collections::{BTreeMap, BTreeSet};
+use uanops_core::holders::leap;
+use uanops_core::packages::{Scan, Update, Used, compare};
+use uanops_core::search::{self, Hit, Standing, Vulnerability};
 
 #[derive(Default)]
 pub struct Deps {
@@ -11,10 +14,49 @@ pub struct Deps {
     pub show: usize,
     pub find: TextEdit,
     pub package: Option<String>,
+    /// What a person ticked or unticked, by what was looked for and the project.
+    pub ticks: BTreeMap<(String, String), bool>,
+}
+
+/// The update of one of these packages that a project can take now.
+fn update<'a>(s: &'a State, names: &[String], project: &str) -> Option<&'a Update> {
+    let x = s.apps.iter().find(|x| x.id == project).filter(|x| patch::free(s, x))?;
+    s.groups.iter().filter(|g| names.contains(&g.package)).flat_map(|g| &g.updates).find(|u| u.project == x.id && patch::easy(s, u))
+}
+/// A plain security fix is ticked from the start; everything else waits for a person.
+fn on(s: &State, what: &str, u: &Update) -> bool {
+    s.deps.ticks.get(&(what.to_string(), u.project.clone())).copied().unwrap_or_else(|| search::is_id(what) && uanops_core::patch::suggested(u))
+}
+pub(super) fn ticked(s: &State, what: &str, names: &[String]) -> BTreeSet<String> {
+    s.apps.iter().filter_map(|x| update(s, names, &x.id)).filter(|u| on(s, what, u)).map(|u| u.project.clone()).collect()
+}
+fn tick(s: &State, what: &str, names: &[String], project: &str, p: &Pal) -> El {
+    let space = row().w(18.0);
+    let Some(u) = update(s, names, project) else { return space };
+    let (is, key) = (on(s, what, u), (what.to_string(), u.project.clone()));
+    let name = s.apps.iter().find(|x| x.id == project).map_or(project, |x| &x.name);
+    space.child(patch::checkbox(format!("choose-{project}"), format!("Update {name}{}", if is { ", selected" } else { "" }), is.then_some(8.0), p)
+        .on_press(move |s: &mut State| { s.deps.ticks.insert(key.clone(), !is); }))
+}
+
+fn scanned(s: &State) -> Vec<(&str, Option<&Scan>)> {
+    s.apps.iter().map(|x| (x.id.as_str(), s.scans.get(&x.id).and_then(|r| r.as_ref().ok()))).collect()
+}
+/// Names the projects whose scans cannot tell, so that nobody takes them for clean.
+fn unsure(s: &State, p: &Pal) -> Option<El> {
+    const MOST: usize = 6;
+    let all = search::unknown(&scanned(s));
+    if s.scans.is_empty() || s.scanning.is_some() || all.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = all.iter().take(MOST).map(|(id, _)| s.apps.iter().find(|x| x.id == *id).map_or(*id, |x| x.name.as_str())).collect();
+    let more = format!("{} more", all.len().saturating_sub(MOST));
+    if all.len() > MOST { names.push(&more); }
+    Some(body(format!("Not known for certain, because the last scan is missing or not complete: {}.", names.join(", ")), p.muted).wrap())
 }
 
 const SHOW: [&str; 4] = ["Used directly", "Several versions", "Vulnerable", "Everything"];
-const EVERYTHING: usize = 3;
+pub(super) const EVERYTHING: usize = 3;
 
 /// Only what projects ask for themselves; what comes in through others is not theirs to line up.
 fn direct(k: usize) -> bool {
@@ -46,7 +88,11 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     for (k, label) in SHOW.iter().enumerate() {
         chips = chips.child(pill(format!("deps-{k}"), label, found.iter().filter(|u| shown(u, k)).count(), s.deps.show == k, p).on_press(move |s: &mut State| s.deps.show = k));
     }
-    let bar = row().flex_wrap().gap(12.0).items_center().child(chips.grow(1.0)).child(search("find-package", "Find a package", "Name or name@version", &s.deps.find, |s| &mut s.deps.find, p));
+    let bar = row().flex_wrap().gap(12.0).items_center().child(chips.grow(1.0)).child(search("find-package", "Find a package or vulnerability", "Package or CVE", &s.deps.find, |s| &mut s.deps.find, p));
+    let looked = search::is_id(&find).then(|| find.to_uppercase());
+    if let Some(id) = looked {
+        return known(s, &id, p);
+    }
     let own = direct(s.deps.show);
     let mut these: Vec<&&Used> = found.iter().filter(|u| shown(u, s.deps.show)).collect();
     sort(s, "dependencies", &mut these, |c, a, b| match c {
@@ -87,11 +133,9 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     let read = s.scans.values().filter(|r| r.is_ok()).count();
     let note = if s.scans.is_empty() { String::new() } else { format!("{} in {}", count(s.used.len(), "package", "packages"), count(read, "project", "projects")) };
     let again = s.scanning.is_none().then(|| secondary("scan", if s.scans.is_empty() { "Scan" } else { "Scan again" }, p).on_press(|s: &mut State| scan(s, true)));
-    let missing = s.apps.len().saturating_sub(read);
     let main = col().grow(1.0).shrink().h_full().px(20.0).py(18.0).gap(12.0).child(header("Dependencies", &note, p).children(again))
         .children(s.notice.iter().map(|_| notice(s, p))).children(progress(s, p)).child(bar).child(table)
-        // A package that is not found here could still be in one of those.
-        .children((!s.scans.is_empty() && missing > 0 && s.scanning.is_none()).then(|| body(format!("{} could not be read and {} not counted here.", count(missing, "project", "projects"), if missing == 1 { "is" } else { "are" }), p.warn)));
+        .children(unsure(s, p));
     table::beside(main, side(s, own, p), 260.0, p)
 }
 
@@ -107,6 +151,8 @@ fn side(s: &State, own: bool, p: &Pal) -> El {
     if u.uses.iter().any(|x| x.version.is_none()) {
         versions.push(None);
     }
+    let updates = s.groups.iter().any(|g| g.package == u.package);
+    let (names, mut shown) = (vec![u.package.clone()], BTreeSet::new());
     let mut list = col();
     for v in versions {
         let these: Vec<_> = u.uses.iter().filter(|x| x.version.as_deref() == v && (!own || x.range.is_some())).collect();
@@ -116,9 +162,14 @@ fn side(s: &State, own: bool, p: &Pal) -> El {
         for (n, x) in these.into_iter().enumerate() {
             let Some(i) = s.apps.iter().position(|a| a.id == x.project) else { continue };
             let asks = match &x.range { Some(r) if x.dev => format!("{r}, dev"), Some(r) => r.clone(), None => "Indirect".into() };
-            list = list.child(row().key(format!("uses-{}-{i}-{n}", v.unwrap_or(""))).h(28.0).gap(10.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line).hover(p.muted.alpha(0.14))
+            // One box for each project, also when it has several copies.
+            let first = !shown.contains(&x.project);
+            shown.insert(x.project.clone());
+            let to = row().key(format!("uses-{}-{i}-{n}", v.unwrap_or(""))).w(0.0).grow(1.0).shrink().h_full().gap(10.0).items_center().hover(p.muted.alpha(0.14))
                 .focusable(true).role("button").label(s.apps[i].name.clone()).on_press(open(i, project::PACKAGES))
-                .child(underlined(&s.apps[i].name, BODY, p.text, p).w(0.0).grow(1.0).shrink().truncate()).child(t(asks, SMALL, p.muted)));
+                .child(underlined(&s.apps[i].name, BODY, p.text, p).w(0.0).grow(1.0).shrink().truncate()).child(t(asks, SMALL, p.muted));
+            list = list.child(row().h(28.0).gap(8.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+                .children(updates.then(|| if first { tick(s, &u.package, &names, &x.project, p) } else { row().w(18.0) })).child(to));
             if !x.members.is_empty() {
                 let places: Vec<&str> = x.members.iter().map(|m| uanops_core::workspaces::place(m)).collect();
                 list = list.child(t(format!("In {}", places.join(", ")), SMALL, p.muted).w(INNER).wrap()).child(el().h(6.0));
@@ -126,11 +177,56 @@ fn side(s: &State, own: bool, p: &Pal) -> El {
         }
         list = list.child(el().h(10.0));
     }
+    let newest = search::newest(s.scans.values().flatten(), &u.package);
+    let far = newest.as_ref().map(|n| u.uses.iter().filter(|x| !own || x.range.is_some()).filter(|x| x.version.as_ref().is_some_and(|v| leap(v, n))).map(|x| &x.project).collect::<BTreeSet<_>>().len());
+    let newest = newest.map(|n| format!("Newest version {n}{}", match far { Some(0) | None => String::new(), Some(k) => format!(", a major step for {}", count(k, "project", "projects")) }));
     let (name, url) = (u.package.clone(), format!("https://www.npmjs.com/package/{}", u.package));
-    let updates = s.groups.iter().any(|g| g.package == u.package);
     side.child(t(u.package.clone(), inter(19.0, 600.0), p.text).w(INNER).wrap())
         .child(body(format!("{} directly, {} in all", count(u.projects(true), "project", "projects"), u.projects(false)), p.muted))
+        .children(newest.map(|n| body(n, p.muted).w(INNER).wrap()))
         .child(row().gap(16.0).children(updates.then(|| link("see-updates".into(), "See updates", p).on_press(move |s: &mut State| { s.page = PATCHES; s.package = Some(name.clone()); })))
             .child(link("on-npm".into(), "Open on npm", p).on_press(move |s: &mut State| s.notice = crate::launch::page(&url).err())))
         .child(table::rest(list, table::narrow()))
+        .children((!ticked(s, &u.package, &names).is_empty()).then(|| patch::several(s, patch::Which::Chosen(u.package.clone(), names), p)).flatten())
+}
+
+/// Which projects a vulnerability affects, as far as their scans can tell.
+fn known(s: &State, id: &str, p: &Pal) -> El {
+    let find = row().flex_wrap().gap(12.0).items_center().child(el().grow(1.0)).child(search("find-package", "Find a package or vulnerability", "Package or CVE", &s.deps.find, |s| &mut s.deps.find, p));
+    let again = s.scanning.is_none().then(|| secondary("scan", if s.scans.is_empty() { "Scan" } else { "Scan again" }, p).on_press(|s: &mut State| scan(s, true)));
+    let main = col().grow(1.0).shrink().h_full().px(20.0).py(18.0).gap(12.0).child(header("Dependencies", id, p).children(again))
+        .children(s.notice.iter().map(|_| notice(s, p))).children(progress(s, p)).child(find);
+    let Some(v) = search::vulnerability(&scanned(s), id) else {
+        let text = if s.scans.is_empty() { "Not scanned yet." } else { "No scan reports this number. UanOps only knows what it found in your projects, so this does not show that none is affected." };
+        return row().grow(1.0).shrink().h_full().child(main.child(panel(id, "", p).child(col().px(14.0).py(14.0).child(body(text, p.muted).wrap()))).children(unsure(s, p)));
+    };
+    row().grow(1.0).shrink().h_full().child(main.child(affected(s, id, &v, p)))
+}
+fn affected(s: &State, id: &str, v: &Vulnerability, p: &Pal) -> El {
+    let w = widths([190.0, 170.0, 100.0], room(0.0) - 18.0 - 12.0, 12.0, &[1]);
+    let n = |k: Standing| v.projects.iter().filter(|h| h.standing == k).count();
+    let mut rows = col();
+    for (i, h) in v.projects.iter().enumerate() {
+        rows = rows.child(one(s, id, v, h, i, w, p));
+    }
+    let said = format!("{} affected, {} unknown, {} with a version that is not affected, {} without the package", n(Standing::Affected), n(Standing::Unknown), n(Standing::NotAffected), v.without);
+    let url = v.url.clone();
+    col().grow(1.0).min_h(0.0).radius(8.0).fill(p.surface).border(1.0, p.line).border_layout().clip_rounded(8.0)
+        .child(col().px(14.0).py(14.0).gap(6.0).child(row().gap(10.0).items_center().child(t(v.title.clone(), STRONG, p.text).shrink().wrap()).child(chip(capital(v.severity.word()), severity_color(v.severity, p))))
+            .child(body(format!("{}. In {}.", v.ids.join(", "), v.packages.join(", ")), p.muted).wrap()).child(body(said, p.text).wrap())
+            .children(url.map(|u| row().child(link("on-advisory".into(), "Read about it", p).on_press(move |s: &mut State| s.notice = crate::launch::page(&u).err())))))
+        .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows))
+        .children((!ticked(s, id, &v.packages).is_empty()).then(|| patch::several(s, patch::Which::Chosen(id.into(), v.packages.clone()), p)).flatten().map(|e| col().px(14.0).py(14.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(row().child(e.w(300.0)))))
+}
+fn one(s: &State, id: &str, v: &Vulnerability, h: &Hit, i: usize, w: [f32; 3], p: &Pal) -> El {
+    let (word, tone) = match h.standing { Standing::Affected => ("Affected", severity_color(v.severity, p)), Standing::Unknown => ("Unknown", p.warn), Standing::NotAffected => ("Not affected", p.muted) };
+    let copies: Vec<String> = h.copies.iter().map(|(n, x)| if v.packages.len() == 1 { x.clone() } else { format!("{n} {x}") }).collect();
+    let name = s.apps.iter().position(|x| x.id == h.project).map(|at| row().key(format!("hit-{i}")).hover(p.muted.alpha(0.14)).focusable(true).role("button").label(s.apps[at].name.clone())
+        .on_press(open(at, project::SAFETY)).child(underlined(&s.apps[at].name, inter(13.5, 500.0), p.text, p).shrink().truncate()));
+    let running = h.standing == Standing::Affected && s.apps.iter().any(|x| x.id == h.project && x.on);
+    let note = if running { format!("{}. Stop it to update it", h.note) } else { h.note.clone() };
+    let box_ = if h.standing == Standing::Affected { tick(s, id, &v.packages, &h.project, p) } else { row().w(18.0) };
+    row().min_h(34.0).px(14.0).py(7.0).gap(12.0).items_start().border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(box_)
+        .children(cell(w[0], row().children(name))).children(cell(w[1], body(copies.join(", "), p.text).shrink().wrap())).children(cell(w[2], body(word, tone)))
+        .child(body(note, p.muted).w(0.0).grow(1.0).shrink().wrap())
 }

@@ -442,7 +442,7 @@ fn insert(r: &mut Registry, new: &New) -> Result<String, String> {
     let scripts = c.scripts.into_iter().filter(|(_, s)| !s.is_empty()).map(|(k, s)| (k.to_string(), s)).collect::<BTreeMap<_, _>>();
     r.push(Project {
         id: id.clone(), name: c.name, description: new.description.trim().into(), host: new.host.clone(), path: new.path.clone(), port: c.port, category: c.category, scripts,
-        holds: BTreeSet::new(), gates: BTreeSet::new(), builds: Default::default(), rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: BTreeMap::new(),
+        holds: BTreeSet::new(), gates: BTreeSet::new(), builds: Default::default(), build_rule: None, rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, not_on_vercel: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: BTreeMap::new(),
     });
     Ok(id)
 }

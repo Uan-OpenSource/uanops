@@ -36,6 +36,7 @@ pub mod record;
 pub mod registry;
 pub mod release;
 pub mod schedule;
+pub mod search;
 pub mod settings;
 pub mod status;
 pub mod store;

@@ -34,7 +34,7 @@ cargo test --locked -p uanops-core -- --ignored
 tools/package.sh
 ```
 
-It works from the last commit, tags it on this computer, and writes seven files to `out/packages`: the installer and the zip for Windows, the `.deb`, the `.rpm` and the archive for Linux, the source code and `SHA256SUMS`. It stops when a licence is missing or when a file names a folder of this computer.
+It works from the last commit, tags it on this computer, and writes six packages to `out/packages`: the installer and the zip for Windows, the `.deb`, the `.rpm` and the archive for Linux, and the source code. Each has its checksum in a file of its own, such as `uanops-<version>-linux-x64.deb.sha256`, and `SHA256SUMS` holds them all. It stops when a licence is missing or when a file names a folder of this computer.
 
 The app for the Mac is made on a Mac, from the source archive of this same version and with the notices that are in the other packages:
 
@@ -42,10 +42,10 @@ The app for the Mac is made on a Mac, from the source archive of this same versi
 tools/build-mac.sh THIRD-PARTY-NOTICES.txt <folder>
 ```
 
-Copy the `.dmg` to `out/packages` and add it to `SHA256SUMS`:
+Copy the `.dmg` to `out/packages` and write the checksums again:
 
 ```bash
-(cd out/packages && sha256sum *.dmg >> SHA256SUMS)
+tools/checksums.sh
 ```
 
 Look for secrets in what is about to be public, and read every find. The tests of `copy.rs` and `veil.rs` hold made-up keys.
@@ -71,7 +71,7 @@ For Linux, start with `tools/try-linux-packages.sh`. Then try them by hand: not 
 This needs the owner's approval, which names the version, the commit and the repository.
 
 1. Push the commit and its tag.
-2. Make a release on GitHub from that tag, as a draft. Add all eight files, and what the changelog says.
+2. Make a release on GitHub from that tag, as a draft. Add all fifteen files: seven packages, a `.sha256` for each, and `SHA256SUMS`. Put the checksums in the text too, and what the changelog says.
 3. Say at the top that it is a beta, that Windows and macOS warn about it because it is not signed, and which systems it was tested on.
 4. Leave **Set as a pre-release** off. UanOps does not tell people about pre-releases.
 5. Publish it.

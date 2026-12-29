@@ -126,9 +126,15 @@ pub(super) fn missing(name: &str) -> String {
 }
 
 /// Git obeys the settings of whatever folder it is in, and some of them name a program to run. A clone cannot bring its own
-/// `.git/config`, but it can hold a folder that looks like a repository without one.
-fn settings(program: &str) -> &'static [&'static str] {
-    if program == "git" { &["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-c", "log.showSignature=false"] } else { &[] }
+/// `.git/config`, but it can hold a folder that looks like a repository without one. What only looks starts no hooks either:
+/// `git diff` updates the index on the way, and that has one.
+fn settings(program: &str, args: &[String]) -> &'static [&'static str] {
+    const ALL: [&str; 8] = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-c", "log.showSignature=false", "-c", "core.hooksPath=/dev/null"];
+    match args.first().map(String::as_str) {
+        _ if program != "git" => &[],
+        Some("diff" | "status" | "--no-optional-locks") => &ALL,
+        _ => &ALL[..6],
+    }
 }
 /// Variables programs need to find their way, none of which should hold a secret.
 fn harmless(name: &str) -> bool {
@@ -150,7 +156,7 @@ pub(super) fn command(run: &Run, session: bool) -> Result<Command, String> {
         c
     } else {
         let mut c = Command::new(program);
-        c.args(settings(program)).args(args);
+        c.args(settings(program, args)).args(args);
         c
     };
     #[cfg(windows)]
@@ -161,7 +167,7 @@ pub(super) fn command(run: &Run, session: bool) -> Result<Command, String> {
         c
     } else {
         let mut c = Command::new(find(program, &path).ok_or_else(|| format!("could not start {program}: {}", missing(program)))?);
-        c.args(settings(program)).args(args);
+        c.args(settings(program, args)).args(args);
         c
     };
     if let (true, Some(cwd)) = (run.shell, &run.cwd) {
@@ -481,6 +487,34 @@ pub(super) mod tests {
         let ran = dir.join("ran").exists();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!ran && !out.ok(), "{out:?}");
+    }
+
+    #[test]
+    fn looking_at_a_repository_starts_none_of_its_hooks() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("uanops-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success(), "{args:?}");
+        plain(&["init", "-q"]);
+        std::fs::write(dir.join("a"), "one").unwrap();
+        plain(&["add", "a"]);
+        plain(&["-c", "user.name=Me", "-c", "user.email=me@example.com", "commit", "-qm", "one"]);
+        let hook = dir.join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}/ran'\n", dir.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Git updates its index when a file only looks changed.
+        let touch = |secs| std::fs::File::options().write(true).open(dir.join("a")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        touch(1_000_000_000);
+        for args in [&["git", "status", "--porcelain"][..], &["git", "diff", "--name-only", "HEAD"]] {
+            assert!(LocalHost::new().run(&Run::new(args.iter().copied()).cwd(dir.display().to_string()), &Cancel::default()).unwrap().ok());
+        }
+        let ran = dir.join("ran").exists();
+        touch(1_100_000_000);
+        plain(&["status"]);
+        let would = dir.join("ran").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!ran && would, "ran: {ran}, the test works: {would}");
     }
 
     fn sh(script: &str) -> Run {

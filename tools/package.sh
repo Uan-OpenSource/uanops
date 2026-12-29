@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes what people download, from the last commit: an installer and a zip for Windows, a .deb, an .rpm and an archive for Linux, the source, and SHA256SUMS.
+# Makes what people download, from the last commit: an installer and a zip for Windows, a .deb, an .rpm and an archive for Linux, the source, and their checksums.
 # Usage: tools/package.sh [folder]     (default: out/packages; publishes nothing)
 set -eu
 cd "$(dirname "$0")/.."
@@ -86,14 +86,12 @@ mkdir "$work/p" "$work/made"
 cp -p "$work/l/$name-linux-x64"/* "$work/p/"
 cp "$work/readme" "$work/p/README.txt"
 SOURCE_DATE_EPOCH="$when" "$work/source/tools/build-linux-packages.sh" "$version" "$work/p" "$work/made"
-rm -f "$out"/uanops-*.deb "$out"/uanops-*.rpm "$out"/uanops-*-setup.exe "$out"/uanops-*.zip "$out"/uanops-*.tar.gz "$out/SHA256SUMS"
+rm -f "$out"/uanops-*.deb "$out"/uanops-*.rpm "$out"/uanops-*-setup.exe "$out"/uanops-*.zip "$out"/uanops-*.tar.gz "$out"/uanops-*.dmg "$out"/uanops-*.sha256 "$out/SHA256SUMS"
 (cd "$work/w" && find "$name-windows-x64" | LC_ALL=C sort | TZ=UTC zip -qX -@ "$out/$name-windows-x64.zip")
 tar -C "$work/l" --sort=name --owner=0 --group=0 --numeric-owner -cf - "$name-linux-x64" | gzip -9n > "$out/$name-linux-x64.tar.gz"
 gzip -9n < "$work/source.tar" > "$out/$name-source.tar.gz"
 cp "$work/$name-windows-x64-setup.exe" "$work/made/$name-linux-x64.deb" "$work/made/$name-linux-x64.rpm" "$out/"
-cd "$out"
-sha256sum "$name-linux-x64.deb" "$name-linux-x64.rpm" "$name-linux-x64.tar.gz" "$name-source.tar.gz" "$name-windows-x64-setup.exe" "$name-windows-x64.zip" > SHA256SUMS
-cd "$repo"
+"$repo/tools/checksums.sh" "$out" > /dev/null
 [ -n "${tagged:-}" ] || git tag -a "v$version" -m "UanOps $version" "$commit"
 echo "UanOps $version from $commit:"
 ls -l "$out"

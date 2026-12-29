@@ -220,8 +220,8 @@ fn sidebar(s: &State) -> El {
     col().w(SIDEBAR).min_w(SIDEBAR).h_full().px(16.0).pt(if cfg!(target_os = "macos") || s.mac { UNDER_BUTTONS } else { 18.0 }).pb(18.0).gap(18.0).fill(c(0x0e1014)).border_sides([0.0, 1.0, 0.0, 0.0], edge)
         .child(row().px(10.0).child(logo::wordmark(22.0)))
         .child(tips::beside(row().key("find").h(32.0).px(10.0).items_center().radius(6.0).border(1.0, edge).hover(Color::srgba(0xffffff14))
-            .focusable(true).role("button").label("Search or run").shortcut_hint("Ctrl+K").on_press(finder::show)
-            .child(t("Search or run", BODY, dim).grow(1.0)).child(t("Ctrl K", SMALL, dim)), "find"))
+            .focusable(true).role("button").label("Search or run").shortcut_hint(tips::keys("Ctrl+K", "Cmd+K")).on_press(finder::show)
+            .child(t("Search or run", BODY, dim).grow(1.0)).child(t(tips::keys("Ctrl K", "⌘K"), SMALL, dim)), "find"))
         // What is below stays in view in a low window, and the pages scroll.
         .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(nav))
         .children((!sample).then(|| tips::beside(version(s), "release")))

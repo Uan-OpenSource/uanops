@@ -51,9 +51,17 @@ Some packages want to run a command on your computer when they are installed. Un
 - You are asked again when a later version wants to run another command. UanOps compares the command itself, not the files it starts. A new version of a package you allowed can do something else with the same command.
 - What your project itself already allows is not asked about: approved packages with pnpm, trusted packages with Bun, `dependenciesMeta` with newer Yarn, and `allowScripts` with newer npm. What those hold back stays off. npm 12 holds back everything that is not approved; the update then says which package it was, and `npm approve-scripts` with its name approves it.
 - A version that was installed before the update is not asked about either, because its command ran back then.
-- Updates that UanOps prepares by itself never allow anything. They wait for your answer.
+- Updates that UanOps prepares by itself never allow anything. With **Ask me**, they wait for your answer.
 
 Your answers are in the project's **Settings**, under **Install scripts**. **Ask again** forgets one.
+
+If you do not want to be asked, choose something else under **Install scripts** in the main **Settings**, or in the Settings of one project:
+
+- **Ask me**: as described above. This is how UanOps starts out.
+- **Same as my package manager**: scripts run as they would in a terminal. npm 11 and older and Yarn 1 run all of them. pnpm, Bun, npm 12 and newer Yarn go by what is approved there. Updates that UanOps prepares by itself then run them too, while you are away.
+- **Never run**: scripts stay off. That includes packages you have allowed, packages that your package manager has approved, and the install scripts of the project itself, such as `postinstall`. The update says what was skipped, and an undo does not run them either. If something is missing after that, run it yourself in a terminal.
+
+With the first two, a package you have allowed or refused keeps that answer. With Safe Chain on, packages are checked before any of their commands run.
 
 This holds for what UanOps installs. If you install packages in a terminal, your package manager goes by its own rules.
 
@@ -91,3 +99,11 @@ Each update has a default message, shown in grey. Type your own to replace it, o
 ## Reinstall
 
 If the installed packages differ from the lockfile, UanOps says so. **Reinstall** installs exactly what the lockfile says and changes neither `package.json` nor the lockfile.
+
+## What was changed before
+
+Open the project's **Logs** tab and press **Changes**. Each update says what went from which version to which, and which checks passed, failed or did not run. **Failed as before** means that the update did not break it. A check that is switched off is listed as not run, never as passed. What was undone, put back, committed or reinstalled is in the list too. It does not need CVE Lite, but includes what CVE Lite recorded.
+
+The list begins with version 0.1.31. Older entries are only there for projects that CVE Lite looked after.
+
+`uanops patches changes <project>` prints the same list. With `--json`, each entry also has the project's ID, the time and the commit the project was on.

@@ -84,7 +84,7 @@ fn mender(s: &State, scan: Option<&Scan>) -> Option<&'static About> {
 }
 
 pub(super) fn view(s: &State, x: &App, p: &Pal) -> El {
-    let main = if s.open.recorded && let Some(t) = keeper(s) { record(s, t, p) } else { table(s, x, p) };
+    let main = if s.open.recorded && let Some(t) = keeper(s) { record(s, Some(t), "", p) } else { table(s, x, p) };
     if table::narrow() {
         let half = |e: El| e.w(0.0).grow(1.0).shrink();
         return col().gap(12.0).child(main.min_h(160.0)).child(row().gap(12.0).items_start().child(half(looked(s, x, p))).child(half(overrides(s, x, p))));
@@ -237,8 +237,8 @@ fn looked(s: &State, x: &App, p: &Pal) -> El {
         };
         let at = scan.filter(|c| end.is_none() && matches!(c.tools.get(tool.id), Some(Fared::Ran | Fared::Nothing | Fared::Failed))).map(|c| c.looked_ms(tool.id));
         let on = s.open.recorded;
-        let end = end.or_else(|| keeper(s).filter(|t| t.id == tool.id && at.is_some()).map(|t| link("record".into(), if on { "Close log" } else { "Change log" }, p)
-            .on_press(move |s: &mut State| { s.open.recorded = !on; if !on { read_record(s, t); } })));
+        let end = end.or_else(|| keeper(s).filter(|t| t.id == tool.id && at.is_some()).map(|_| link("record".into(), if on { "Close log" } else { "Change log" }, p)
+            .on_press(move |s: &mut State| { s.open.recorded = !on; if !on { read_record(s); } })));
         out = out.child(part(tool.name, at, says, tone, end));
     }
     out.children(scan.filter(|c| c.tools.get("cve-lite") == Some(&Fared::Ran)).map(|_| papers(s, p)))
@@ -258,33 +258,36 @@ fn papers(s: &State, p: &Pal) -> El {
 fn keeper(s: &State) -> Option<&'static About> {
     SCANNERS.iter().filter(|t| t.mends()).map(|t| t.about()).find(|t| !s.settings.off.contains(t.id))
 }
-/// What a tool recorded: its fixes and what became of them, or everything it saw too.
-fn record(s: &State, tool: &'static About, p: &Pal) -> El {
+/// What was changed, by UanOps and by a tool that fixes things, or everything the tool saw too.
+pub(super) fn record(s: &State, tool: Option<&'static About>, find: &str, p: &Pal) -> El {
     const MOST: usize = 300;
     let all: &[Entry] = match &s.open.record { Some(Ok(all)) => all, _ => &[] };
-    let these: Vec<&Entry> = all.iter().filter(|e| e.change || s.open.everything).collect();
+    let these: Vec<&Entry> = all.iter().filter(|e| e.change || s.open.everything)
+        .filter(|e| { let f = find.trim().to_lowercase(); f.is_empty() || [&e.what, &e.package, &e.detail].iter().any(|t| t.to_lowercase().contains(&f)) }).collect();
     let mut rows = col();
     for (n, e) in these.iter().take(MOST).enumerate() {
-        rows = rows.child(line(p).key(format!("record-{n}")).child(body(ago(e.at_ms), p.muted).w(84.0).truncate())
+        // Whole, however long: which check failed may come last.
+        rows = rows.child(row().min_h(32.0).px(14.0).py(6.0).gap(12.0).items_start().border_sides([1.0, 0.0, 0.0, 0.0], p.line).key(format!("record-{n}")).child(body(ago(e.at_ms), p.muted).w(84.0).truncate())
             .child(t(e.what.clone(), inter(13.5, 500.0), if e.bad { p.warn } else { p.text }).w(150.0).truncate())
-            .child(body(e.package.clone(), p.text).w(130.0).truncate()).child(body(e.detail.clone(), p.muted).w(0.0).grow(1.0).shrink().truncate()));
+            .child(body(e.package.clone(), p.text).w(130.0).truncate()).child(body(e.detail.clone(), p.muted).w(0.0).grow(1.0).shrink().wrap()));
     }
     if these.is_empty() {
         rows = rows.child(line(p).child(match &s.open.record {
             None => body("Reading", p.muted),
             Some(Err(e)) => body(e.clone(), p.bad),
-            Some(Ok(all)) if all.is_empty() => body("Nothing yet. It begins with the next check.", p.muted),
+            Some(Ok(all)) if all.is_empty() => body("Nothing yet. Updates, commits and what is undone appear here.", p.muted),
+            Some(Ok(_)) if !find.trim().is_empty() => body("Nothing with that in it.", p.muted),
             Some(Ok(_)) => body("Nothing was changed yet.", p.muted),
         }));
     } else if these.len() > MOST {
         rows = rows.child(line(p).child(body(format!("{} older entries are in the file.", these.len() - MOST), p.muted)));
     }
     let more = s.open.everything;
-    panel("Change log", tool.name, p).min_h(0.0).grow(1.0).shrink()
+    panel("Changes", tool.map_or("", |t| t.name), p).min_h(0.0).grow(1.0).shrink()
         .child(col().grow(1.0).min_h(0.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).scroll(ScrollSpec { stick_bottom: false }).child(rows))
-        .child(foot(format!("What {} recorded, and what UanOps did with it.", tool.name), Some(row().gap(16.0)
+        .child(foot(if tool.is_some() || all.iter().any(|e| !e.change) { "What UanOps changed, and what security tools recorded." } else { "What UanOps changed." }.to_string(), Some(row().gap(16.0)
             .child(link("record-all".into(), if more { "Changes only" } else { "Show checks too" }, p).on_press(move |s: &mut State| s.open.everything = !more))
-            .child(link("record-file".into(), "Open its folder", p).on_press(move |s: &mut State| show_record(s, tool)))), p))
+            .children(tool.map(|tool| link("record-file".into(), "Open its folder", p).on_press(move |s: &mut State| show_record(s, tool))))), p))
 }
 
 /// What is said about the versions this project forces, by rule.

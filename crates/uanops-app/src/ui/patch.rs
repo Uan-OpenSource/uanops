@@ -90,7 +90,7 @@ pub(super) fn checkbox(key: String, label: String, mark: Option<f32>, p: &Pal) -
 }
 
 /// Whether it is among those chosen all at once: not what has to be forced on a package that does not accept it.
-fn easy(s: &State, u: &Update) -> bool {
+pub(super) fn easy(s: &State, u: &Update) -> bool {
     can(s, u) && u.holders.is_empty()
 }
 
@@ -482,13 +482,18 @@ pub(super) fn overview(s: &State, p: &Pal) -> Option<El> {
     (n > 0).then(|| panel("Under way and to finish", &count(n, "project", "projects"), p).child(col().max_h(34.0 * 5.5).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)).children(foot))
 }
 
+/// Whether an update can begin in it now.
+pub(super) fn free(s: &State, x: &App) -> bool {
+    !x.on && x.problem.is_none() && settled(s, x) && !s.busy.contains_key(&x.id)
+}
+
 /// The updates that can be made right now, one job for each project, and how many projects are left out.
 fn jobs(s: &State, want: impl Fn(&Update) -> bool) -> (Vec<(uanops_core::registry::Project, Vec<Update>)>, usize) {
     let (mut out, mut skipped) = (Vec::new(), 0);
     for x in &s.apps {
         let all: Vec<Update> = mine(s, &x.id).filter(|u| easy(s, u) && want(u)).cloned().collect();
         let Some(q) = x.project.clone().filter(|_| !all.is_empty()) else { continue };
-        if x.on || x.problem.is_some() || !settled(s, x) || s.busy.contains_key(&x.id) { skipped += 1 } else { out.push((q, all)) }
+        if !free(s, x) { skipped += 1 } else { out.push((q, all)) }
     }
     (out, skipped)
 }
@@ -501,26 +506,30 @@ pub(super) enum Which {
     Package(String),
     /// A package, only where the version in use is vulnerable.
     Vulnerable(String),
+    /// These packages in the projects ticked for them on Dependencies, under what was looked for.
+    Chosen(String, Vec<String>),
 }
 
 /// A button that updates several projects, after asking once more, and what it will do.
 pub(super) fn several(s: &State, which: Which, p: &Pal) -> Option<El> {
-    let pick = |which: Which| move |u: &Update| match &which {
+    let chosen = |s: &State, which: &Which| if let Which::Chosen(what, names) = which { deps::ticked(s, what, names) } else { BTreeSet::new() };
+    let pick = |which: Which, chosen: BTreeSet<String>| move |u: &Update| match &which {
+        Which::Chosen(_, names) => names.contains(&u.package) && chosen.contains(&u.project),
         Which::Suggested => suggested(u),
         Which::Package(n) => u.package == *n,
         Which::Vulnerable(n) => u.package == *n && u.severity.is_some(),
     };
-    let (all, skipped) = jobs(s, pick(which.clone()));
+    let (all, skipped) = jobs(s, pick(which.clone(), chosen(s, &which)));
     if all.is_empty() && skipped == 0 {
         return None;
     }
     let places = count(all.len(), "project", "projects");
-    let (label, again) = (match &which { Which::Package(_) => format!("Update in {places}"), Which::Vulnerable(_) => format!("Fix in {places}"), Which::Suggested => format!("Fix vulnerabilities in {places}") }, format!("Really update {places}?"));
+    let (label, again) = (match &which { Which::Package(_) | Which::Chosen(..) => format!("Update in {places}"), Which::Vulnerable(_) => format!("Fix in {places}"), Which::Suggested => format!("Fix vulnerabilities in {places}") }, format!("Really update {places}?"));
     let key = format!("several-{which:?}");
     let armed = s.open.sure.as_ref() == Some(&key);
     let go = (!all.is_empty()).then(|| primary("several", if armed { &again } else { &label }).on_press(move |s: &mut State| {
         if s.open.sure.take().as_ref() == Some(&key) {
-            let all = jobs(s, pick(which.clone())).0;
+            let all = jobs(s, pick(which.clone(), chosen(s, &which))).0;
             patch(s, all);
         } else {
             s.open.sure = Some(key.clone());

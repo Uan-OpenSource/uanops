@@ -23,6 +23,10 @@ All of this is off until you turn it on.
 
 UanOps never commits, pushes or deploys by itself.
 
+## Install scripts
+
+Whether packages may run a command on your computer when UanOps installs them: **Ask me**, **Same as my package manager** or **Never run**. A project can have a choice of its own. See [Updates](updates.md).
+
 ## Opening projects
 
 Your editor and terminal, and extra buttons for Claude Desktop, Orca and Hermes if you use them.

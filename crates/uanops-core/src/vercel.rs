@@ -1,6 +1,7 @@
 //! Deployments on Vercel, through the person's own `vercel` command where the project lives. It is signed in
 //! there already, so UanOps keeps no token.
 use crate::events::{Area, How, note};
+use crate::host::files::{Files, ask};
 use crate::host::{Cancel, End, Host, Output, Run, RunLog};
 use crate::registry::Project;
 use crate::store::Store;
@@ -44,6 +45,105 @@ pub fn linked(host: &dyn Host, path: &str) -> Option<String> {
     let v: Value = serde_json::from_str(&host.read_file(&format!("{path}/.vercel/project.json")).ok()?).ok()?;
     v["projectId"].as_str().filter(|id| !id.is_empty())?;
     Some(v["projectName"].as_str().unwrap_or_default().into())
+}
+
+/// Whose projects there are on Vercel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Team {
+    pub id: String,
+    /// What `--scope` takes.
+    pub slug: String,
+    pub name: String,
+    /// The one `vercel` works for when it is told nothing.
+    pub current: bool,
+}
+
+/// A project on Vercel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Site {
+    pub id: String,
+    pub name: String,
+    /// Where it is online; empty when it is not.
+    pub url: String,
+}
+
+/// The teams of whoever is signed in, the current one first.
+pub fn teams(host: &dyn Host, p: &Project) -> Result<Vec<Team>, String> {
+    let mut all: Vec<Team> = pages(host, p, &["vercel", "teams", "list", "--json"], "teams")?.iter().filter_map(|t| {
+        let id = name_or_id(&t["id"])?;
+        let slug = name_or_id(&t["slug"])?;
+        Some(Team { name: t["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(&slug).into(), id, slug, current: t["current"] == true })
+    }).collect();
+    all.sort_by_key(|t| !t.current);
+    if all.is_empty() { Err("Vercel lists no team for whoever is signed in there".into()) } else { Ok(all) }
+}
+
+/// The projects of a team by name, but first those called like this one.
+pub fn sites(host: &dyn Host, p: &Project, team: &Team) -> Result<Vec<Site>, String> {
+    let mut all: Vec<Site> = pages(host, p, &["vercel", "project", "list", "--json", "--scope", &team.slug], "projects")?.iter().filter_map(|s| {
+        Some(Site { id: name_or_id(&s["id"])?, name: name_or_id(&s["name"])?, url: s["latestProductionUrl"].as_str().filter(|u| u.starts_with("https://")).unwrap_or_default().into() })
+    }).collect();
+    let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
+    let folder = p.path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let ours = [plain(folder), plain(&p.name), plain(&p.id)];
+    all.sort_by_key(|s| (!ours.contains(&plain(&s.name)), s.name.to_lowercase()));
+    Ok(all)
+}
+
+/// Both end up in a command or a file, so nothing that could be taken for an option gets through.
+fn name_or_id(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).map(String::from)
+}
+
+/// Vercel gives a list in parts.
+fn pages(host: &dyn Host, p: &Project, argv: &[&str], what: &str) -> Result<Vec<Value>, String> {
+    let (mut all, mut next) = (Vec::new(), String::new());
+    for _ in 0..20 {
+        let mut argv = argv.to_vec();
+        if !next.is_empty() {
+            argv.extend(["--next", &next]);
+        }
+        let out = host.run(&Run::new(argv).cwd(&p.path).timeout(LIST), &Cancel::default()).map_err(absent)?;
+        if !out.ok() {
+            return Err(why(&out, LIST));
+        }
+        let v: Value = serde_json::from_str(&out.stdout).map_err(|_| "this version of `vercel` gives no list UanOps can read. `npm install -g vercel` updates it".to_string())?;
+        all.extend(v[what].as_array().ok_or_else(|| format!("the answer from `vercel` has no {what} in it"))?.iter().cloned());
+        next = match &v["pagination"]["next"] { Value::Number(n) => n.to_string(), Value::String(s) if !s.starts_with('-') => s.clone(), _ => break };
+    }
+    Ok(all)
+}
+
+/// Links the folder to a project that is on Vercel already. `vercel link` would do that too, but it also writes the
+/// project's variables into `.env.local`, with a token among them.
+pub fn link(host: &dyn Host, store: &dyn Store, p: &Project, team: &Team, site: &Site) -> Result<(), String> {
+    let done = link_unseen(host, p, team, site);
+    match &done {
+        Ok(()) => note(store, Area::Projects, Some(&p.id), How::Done, &format!("Linked to {} on Vercel", site.name), &team.name),
+        Err(e) => note(store, Area::Projects, Some(&p.id), How::Failed, "Could not link to Vercel", e),
+    }
+    done
+}
+
+fn link_unseen(host: &dyn Host, p: &Project, team: &Team, site: &Site) -> Result<(), String> {
+    const FILE: &str = ".vercel/project.json";
+    const IGNORE: &str = ".vercel/.gitignore";
+    let there = |f: &str| ask::<Option<u64>>(host, &Files::Size { path: format!("{}/{f}", p.path) });
+    if there(FILE)?.is_some() {
+        return Err(match linked(host, &p.path) {
+            Some(name) => format!("its folder is linked to {name} already"),
+            None => format!("there is a {FILE} in its folder that UanOps cannot read. Look at it, and remove it if it is not needed"),
+        });
+    }
+    if there(".vercel")?.is_some() && ask::<Vec<String>>(host, &Files::Own { folder: p.path.clone(), paths: vec![FILE.into()] })?.is_empty() {
+        return Err("the folder .vercel in it is a link to somewhere else".into());
+    }
+    // First, so that Git never sees the other. It hides itself too, and the project's own files stay as they are.
+    if there(IGNORE)?.is_none() {
+        ask::<()>(host, &Files::Write { path: format!("{}/{IGNORE}", p.path), text: "*\n".into() })?;
+    }
+    let text = serde_json::json!({ "projectId": site.id, "orgId": team.id, "projectName": site.name }).to_string();
+    ask::<()>(host, &Files::Write { path: format!("{}/{FILE}", p.path), text })
 }
 
 /// Newest first.
@@ -90,7 +190,7 @@ fn deploy_unseen(host: &dyn Host, store: &dyn Store, p: &Project, production: bo
 }
 
 fn must_be_linked(host: &dyn Host, p: &Project) -> Result<(), String> {
-    linked(host, &p.path).map(|_| ()).ok_or_else(|| "it is not linked to a Vercel project. Run `vercel link` in its folder first".into())
+    linked(host, &p.path).map(|_| ()).ok_or_else(|| "it is not linked to a Vercel project. Press Link to Vercel on its Overview, or see `uanops vercel link`".into())
 }
 
 fn absent(e: String) -> String {
@@ -206,7 +306,7 @@ mod tests {
         let store = crate::store::JsonStore::new(dir.clone());
         let p: Project = serde_json::from_str(r#"{"id":"app","name":"App","path":"/x/app","port":3000,"category":"T"}"#).unwrap();
         let no = Fake(false, Default::default());
-        assert!(deploy(&no, &store, &p, true).unwrap_err().contains("vercel link"));
+        assert!(deploy(&no, &store, &p, true).unwrap_err().contains("not linked"));
         assert!(no.1.lock().unwrap().is_empty());
         let yes = Fake(true, Default::default());
         assert_eq!(deploy(&yes, &store, &p, false).unwrap(), "https://app-1.vercel.app");
@@ -217,5 +317,42 @@ mod tests {
         assert_eq!(*yes.1.lock().unwrap(), ["vercel deploy --yes", "vercel deploy --yes --prod"]);
         assert_eq!(store.events().iter().rev().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["Could not deploy to production", "Deployed a preview", "Deployed to production", "Could not deploy to production"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn links_a_folder_without_touching_its_files_or_git() {
+        let tmp = crate::store::TempDir::new();
+        let (dir, host) = (tmp.0.join("app"), crate::host::LocalHost::new());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env.local"), "MINE=1\n").unwrap();
+        let git = |args: &[&str]| String::from_utf8(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().stdout).unwrap();
+        git(&["init", "-q"]);
+        let before = git(&["status", "--porcelain"]);
+        let store = crate::store::JsonStore::new(tmp.0.join("data"));
+        let mut p: Project = serde_json::from_str(r#"{"id":"app","name":"App","path":"/","port":3000,"category":"T"}"#).unwrap();
+        p.path = dir.display().to_string();
+        let team = Team { id: "team_1".into(), slug: "tide".into(), name: "Tide".into(), current: true };
+        let site = Site { id: "prj_1".into(), name: "harbour".into(), url: String::new() };
+        link(&host, &store, &p, &team, &site).unwrap();
+        assert_eq!(linked(&host, &p.path).as_deref(), Some("harbour"));
+        assert_eq!(git(&["status", "--porcelain"]), before);
+        assert_eq!(std::fs::read_to_string(dir.join(".env.local")).unwrap(), "MINE=1\n");
+        assert!(link(&host, &store, &p, &team, &site).unwrap_err().contains("linked to harbour already"));
+        // A folder that leads elsewhere is not the project's own.
+        let other = tmp.0.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::remove_dir_all(dir.join(".vercel")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&other, dir.join(".vercel")).unwrap();
+            assert!(link(&host, &store, &p, &team, &site).unwrap_err().contains("somewhere else"));
+            assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_name_is_never_an_option() {
+        let ok = |s: &str| name_or_id(&Value::from(s)).is_some();
+        assert!(ok("my-site_2.x") && !ok("--token") && !ok("") && !ok("a b") && !ok("a;b"));
     }
 }

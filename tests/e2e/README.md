@@ -16,6 +16,8 @@ Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures
 | Journey | What |
 |---|---|
 | `first-start` | Empty app, a folder of projects, the questions about packages and Git settings of others |
+| `imports` | The list of the old HexOps, and with `--windows` that of a distro: what starts programs or cannot be checked waits for an answer |
+| `vercel` | A folder that is not linked: saying so, choosing the project, what is written, hiding it. A stand-in answers for `vercel` |
 | `bare` | A computer without Node.js and Git: both are installed while the first screen is open. The folder window |
 | `needs` | A project needs a package manager that is not there, and is started once it is |
 | `run` | Start, visit, output, restart, stop, a server that ignores the stop, a port in use |
@@ -32,6 +34,7 @@ Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures
 | `dashboard` | Every number, line and button leads to the projects it names, and to no other |
 | `secrets` | What `.env` files hold stays out of copied text, the activity log and what an assistant is told |
 | `tools` | CVE Lite's database: download, use, a failed update, removing. A report, options that are typed, and port ranges for new projects |
+| `search` | Who has a vulnerability or a package: affected, not affected or unknown, and the update for the projects ticked |
 | `wsl` | Only with `--windows`: an older helper in WSL, a damaged one, and a WSL that does not answer |
 | `screens`, `screens-light` | Every page and tab at three window widths, in both themes: nothing cut off or squeezed away |
 

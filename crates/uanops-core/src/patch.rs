@@ -1,7 +1,7 @@
 //! Applying updates to one project, in its own folder. That folder is the development environment: a patch is
 //! installed and checked there, can be tried there, and is committed or undone afterwards, when a person says so.
 //! Patching several projects is this, once for each.
-use crate::builds::{self, Built};
+use crate::builds::{self, Built, Rule};
 use crate::events::{Area, How, note, told};
 use crate::stale::{MARK, Stale, locked, stale};
 use crate::lint::{self, Linted, NoLint};
@@ -888,7 +888,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
                 Ok(kept) => {
                     past.remove(0);
                     store.save_patches(&p.id, &past)?;
-                    record::add(store, p, "put_back", json!({ "summary": e.lines().next() }));
+                    record::add(host, store, p, "put_back", json!({ "summary": e.lines().next() }));
                     format!("{e}\n{}", kept.map_or("Nothing was changed.".into(), |k| format!("Everything was put back. {k}")))
                 }
                 Err(r) => format!("{e}\nPutting it back failed too: {r}"),
@@ -927,7 +927,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
     let patch = Patch { at_ms: now_ms(), stage: Stage::Applied, changes, checks, still, unsure, skipped, notes, fingerprint: std::mem::take(&mut past[0].fingerprint), pull_request: None, linted, built: Some(here) };
     past[0] = patch.clone();
     store.save_patches(&p.id, &past)?;
-    record::add(store, p, "applied", json!({ "summary": message(&patch).0, "changes": patch.changes, "checks": patch.checks.iter().map(|c| json!({ "name": c.name, "before": c.before, "after": c.after })).collect::<Vec<_>>(), "stillVulnerable": patch.still }));
+    record::add(host, store, p, "applied", json!({ "summary": message(&patch).0, "changes": patch.changes, "checks": patch.checks.iter().map(|c| json!({ "name": c.name, "before": c.before, "after": c.after })).collect::<Vec<_>>(), "notRun": not_run(host, p), "stillVulnerable": patch.still }));
     Ok(patch)
 }
 
@@ -1225,7 +1225,7 @@ pub fn ready(host: &dyn Host, store: &dyn Store, p: &Project) -> Result<(), Stri
         Some(Stage::Interrupted) => return Err("its last update was interrupted".into()),
         _ => {}
     }
-    if !builds::waiting(p).is_empty() {
+    if !builds::waiting(p, store.load_settings()?.rules.build_rule).is_empty() {
         return Err("the install scripts of packages wait for your answer".into());
     }
     store.lock_patches(&p.id)?.ok_or(BUSY)?;
@@ -1287,6 +1287,7 @@ pub fn apply(host: &dyn Host, store: &dyn Store, p: &Project, updates: &[Update]
 pub fn reinstall(host: &dyn Host, store: &dyn Store, p: &Project, cancel: &Cancel, tell: &dyn Fn(Said)) -> Result<Reinstalled, String> {
     let r = reinstall_unseen(host, store, p, cancel, tell);
     let Ok(done) = &r else { return told(store, Area::Packages, Some(&p.id), "", "Could not reinstall packages", r) };
+    record::add(host, store, p, "reinstalled", json!({ "summary": format!("Before: {}", crate::stale::summary(&done.stale)) }));
     note(store, Area::Packages, Some(&p.id), How::Done, "Reinstalled packages", &format!("Before: {}", crate::stale::summary(&done.stale)));
     r
 }
@@ -1431,7 +1432,7 @@ fn undo_unseen(host: &dyn Host, store: &dyn Store, p: &Project) -> Result<Option
     let left = restore(host, store, p, manager, &past[0])?;
     past[0].stage = Stage::Undone;
     store.save_patches(&p.id, &past)?;
-    record::add(store, p, "undone", json!({ "summary": message(&past[0]).0 }));
+    record::add(host, store, p, "undone", json!({ "summary": message(&past[0]).0 }));
     let _ = packages::scan_quietly(host, store, p, &Cancel::default());
     Ok(match (kept, left) { (Some(k), Some(l)) => Some(format!("{k}\n{l}")), (k, l) => k.or(l) })
 }
@@ -1445,9 +1446,13 @@ fn commit_unseen(host: &dyn Host, store: &dyn Store, p: &Project, words: &Wordin
     committed(host, store, p, &past[0], words);
     Ok(())
 }
+/// The checks this project has that no update runs: switched off, or with nothing that may be run.
+fn not_run(host: &dyn Host, p: &Project) -> Vec<String> {
+    checks(host, p).map(|c| c.found.into_iter().filter(|f| f.off || f.command.is_empty()).map(|f| f.name).collect()).unwrap_or_default()
+}
 fn committed(host: &dyn Host, store: &dyn Store, p: &Project, patch: &Patch, words: &Wording) {
     let id = must(host, &p.path, &["git", "rev-parse", "HEAD"], SHORT).unwrap_or_default();
-    record::add(store, p, "committed", json!({ "summary": words.of(patch).0, "commit": id.trim() }));
+    record::add(host, store, p, "committed", json!({ "summary": words.of(patch).0, "commit": id.trim() }));
 }
 
 /// Commits on a new branch, pushes it and asks for a pull request. The project stays on that branch.
@@ -1774,13 +1779,19 @@ fn run_builds(host: &dyn Host, store: &dyn Store, p: &Project, manager: &str, fr
     let gate = tools::gate(host, p)?;
     let q = whole_tree(p);
     let all = in_use(host, p, manager)?;
-    let does = if all.is_empty() { None } else { Some(allows(host, p, manager, &members[0].pkg)?) };
+    let rule = {
+        // As it is now: it may have been changed since the project was read.
+        let own = store.load_registry()?.projects.into_iter().find(|x| x.id == p.id);
+        builds::rule(own.as_ref().unwrap_or(p), store.load_settings()?.rules.build_rule)
+    };
+    let list = if all.is_empty() { None } else { Some(allows(host, p, manager, &members[0].pkg)?) };
+    let named = |b: &Built| list.as_ref().and_then(|d| d(&b.name));
     // Under another name it may only pose as one that the project trusts.
-    let does = |b: &Built| does.as_ref().and_then(|d| d(&b.name)).filter(|y| !y || b.alias() == b.name);
+    let does = |b: &Built| named(b).filter(|y| !y || b.alias() == b.name);
     // The package manager would not run these either.
     let (off, all): (Vec<Built>, Vec<Built>) = all.into_iter().partition(|b| does(b) == Some(false));
     let off: Vec<Built> = off.into_iter().filter(|b| !here.contains(b)).collect();
-    if manager == "npm" && !off.is_empty() && matches!(unsaid, Unsaid::Ask { .. }) {
+    if manager == "npm" && !off.is_empty() && rule != Rule::Never && matches!(unsaid, Unsaid::Ask { .. }) {
         let mut names: Vec<&str> = off.iter().map(|b| b.name.as_str()).collect();
         names.sort();
         names.dedup();
@@ -1791,6 +1802,33 @@ fn run_builds(host: &dyn Host, store: &dyn Store, p: &Project, manager: &str, fr
     let mut held = all.iter().any(refused);
     let had = match unsaid { Unsaid::Leave(Some(h)) => h, _ => &[] };
     let mut new = builds::sort(all, here, had, &own, &every, &|b| does(b) == Some(true));
+    match rule {
+        Rule::Ask => {}
+        Rule::Manager => {
+            if !new.asks.is_empty() && silenced(host, p, manager, cancel) {
+                new.asks.clear();
+                held = true;
+            }
+            // All managers but npm go by a list of names, and these only pose as one on it.
+            let (pose, run): (Vec<Built>, Vec<Built>) = std::mem::take(&mut new.asks).into_iter().partition(|b| manager != "npm" && named(b) == Some(true));
+            new.run.extend(run);
+            if !pose.is_empty() {
+                held = true;
+                notes.push(format!("Install scripts that were not run, because these packages are installed under another name: {}", builds::names(&pose)));
+            }
+        }
+        // As with scripts switched off in the package manager: not the project's own either, and no answer changes that.
+        Rule::Never => {
+            builds::ask(store, &p.id, &[])?;
+            let left: Vec<Built> = [new.run, new.refused, new.asks].concat();
+            let mut skipped = if left.is_empty() { Vec::new() } else { vec![builds::names(&left)] };
+            skipped.extend(OWN.iter().filter(|s| members.iter().any(|m| m.pkg["scripts"][**s].is_string())).map(|s| format!("the project's own {s}")));
+            if !skipped.is_empty() {
+                notes.push(format!("Install scripts that were not run, because your settings say never: {}. If a check fails, that may be why.", skipped.join(", ")));
+            }
+            return Ok(());
+        }
+    }
     if let Unsaid::Ask { keep } = unsaid {
         // npm and Yarn 1 can be told to run none at all.
         if !new.asks.is_empty() && silenced(host, p, manager, cancel) {
@@ -2373,7 +2411,7 @@ esac
         assert!(fix(None).unwrap_err().contains("not committed yet"));
         commit(&r.host, &r.store, &r.p, &Wording::default()).unwrap();
         assert!(r.sh("git log -1 --format=%B").starts_with("chore(deps): clean up 1 override\n\nOverrides:\n- old: override removed (OA009)\n\nChecks:"));
-        let said: Vec<_> = record::entries(&r.store.load_record("cve-lite", "app").unwrap()).into_iter().filter(|e| e.change).map(|e| e.what).collect();
+        let said: Vec<_> = record::history(&r.store, "app").unwrap().into_iter().filter(|e| e.change).map(|e| e.what).collect();
         assert_eq!(said, ["Committed", "Installed and checked", "Override fixed"]);
         assert!(fix(None).unwrap_err().contains("no override CVE Lite can fix"));
     }
@@ -2551,6 +2589,14 @@ echo '{"diagnostics":[{"severity":"'$l'","category":"lint/style/noIt","message":
         undo(&r.host, &r.store, &r.p).unwrap();
         assert_eq!(r.sh("git status --porcelain; cat node_modules/thing/package.json"), "?? other.txt\n{\"version\":\"1.0.0\"}\n");
         assert_eq!(r.store.load_patches("app").unwrap()[0].stage, Stage::Undone);
+        // No scanner is on, and it is on record all the same.
+        let past = record::history(&r.store, "app").unwrap();
+        assert_eq!(past.iter().map(|e| (e.what.as_str(), e.bad)).collect::<Vec<_>>(), [("Undone", false), ("Installed and checked", true)]);
+        assert!(past[1].package == "thing" && past[1].detail == "1.0.0 to 3.0.0. Failed: Build; failed as before: Lint", "{past:?}");
+        // A check that is switched off says so.
+        let mut off = r.p.clone();
+        off.checking.off.insert("Build".into());
+        assert_eq!(not_run(&r.host, &off), ["Build"]);
         r.to("1.2.0").unwrap();
     }
 
@@ -3200,7 +3246,7 @@ esac
         r.store.change_registry(&mut |all| { all.projects.push(r.p.clone()); Ok(()) }).unwrap();
         r.sh("rm -rf node_modules; ../bin/npm install; git add -A package-lock.json; git commit -qm Lock; rm ../calls");
         let calls = || { let c = r.sh("cat ../calls 2>/dev/null; rm -f ../calls"); assert!(c.lines().filter(|l| l.starts_with("npm install ")).all(|l| l.contains("--ignore-scripts")), "{c}"); c };
-        let asked = || { let p = r.store.load_registry().unwrap().projects.remove(0); builds::waiting(&p).into_iter().map(|(n, b)| format!("{n} {} {}", b.version, b.runs)).collect::<Vec<_>>() };
+        let asked = || { let p = r.store.load_registry().unwrap().projects.remove(0); builds::waiting(&p, Rule::Ask).into_iter().map(|(n, b)| format!("{n} {} {}", b.version, b.runs)).collect::<Vec<_>>() };
 
         let e = r.to("1.2.0").unwrap_err();
         assert!(e.starts_with(builds::ASKS) && e.contains("thing 1.2.0: postinstall: node build.js") && e.contains("Nothing was changed"), "{e}");
@@ -3228,6 +3274,51 @@ esac
         assert!(in_use(&r.host, &r.p, "npm").unwrap().iter().any(|b| b.key() == "thing (evil)"));
         builds::answer(&r.store, "app", "thing", None, true).unwrap();
         assert!(builds::answer(&r.store, "app", "thing", None, true).is_err());
+    }
+
+    #[test]
+    fn the_setting_decides_about_scripts_nobody_answered() {
+        let r = rig();
+        std::fs::write(r.tmp.0.join("bin/npm"), BUILDS).unwrap();
+        r.store.change_registry(&mut |all| { all.projects.push(r.p.clone()); Ok(()) }).unwrap();
+        r.sh("rm -rf node_modules; ../bin/npm install; git add -A package-lock.json; git commit -qm Lock; rm ../calls");
+        let calls = || r.sh("cat ../calls 2>/dev/null; rm -f ../calls");
+        let all = |rule| r.store.change_settings(&mut |s| { s.rules.build_rule = rule; Ok(()) }).unwrap();
+        let own = |rule| r.store.change_registry(&mut |all| { all.projects[0].build_rule = rule; Ok(()) }).unwrap();
+        let now = || r.store.load_registry().unwrap().projects.remove(0);
+
+        assert!(r.to("1.2.0").is_err());
+        assert!(ready(&r.host, &r.store, &now()).unwrap_err().contains("wait for your answer"));
+        all(Rule::Manager);
+        assert_eq!(ready(&r.host, &r.store, &now()), Ok(()), "what was asked before no longer waits");
+        calls();
+        r.to("1.2.0").unwrap();
+        let c = calls();
+        assert!(c.contains("rebuild thing@1.2.0") && c.lines().filter(|l| l.starts_with("npm install ")).all(|l| l.contains("--ignore-scripts")), "{c}");
+        undo(&r.host, &r.store, &r.p).unwrap();
+
+        // The project's own goes first.
+        own(Some(Rule::Never));
+        calls();
+        let done = r.to("1.2.0").unwrap();
+        assert!(done.notes.iter().any(|n| n.contains("your settings say never: thing")), "{:?}", done.notes);
+        undo(&r.host, &r.store, &r.p).unwrap();
+        assert!(!calls().contains("rebuild"));
+        own(Some(Rule::Ask));
+        assert!(r.to("1.2.0").unwrap_err().starts_with(builds::ASKS));
+
+        // Never is never, also for what was allowed. A refusal counts under the other two.
+        builds::answer(&r.store, "app", "thing", Some(true), false).unwrap();
+        own(Some(Rule::Never));
+        calls();
+        r.to("1.2.0").unwrap();
+        assert!(!calls().contains("rebuild"));
+        undo(&r.host, &r.store, &r.p).unwrap();
+        builds::answer(&r.store, "app", "thing", Some(false), false).unwrap();
+        own(None);
+        calls();
+        let done = r.to("1.2.0").unwrap();
+        assert!(done.notes.iter().any(|n| n.contains("you refused them: thing")) && !calls().contains("rebuild"));
     }
 
     #[test]

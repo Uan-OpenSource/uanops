@@ -9,7 +9,8 @@ use uanops_core::host::{Cancel, wsl};
 use uanops_core::hosts::Hosts;
 use uanops_core::packages::{self, Scan};
 use uanops_core::patch;
-use uanops_core::registry::{HostId, Imported, Prepare, Project, Registry, import};
+use uanops_core::registry::{HostId, Imported, Prepare, Project, Registry};
+use uanops_core::search;
 use uanops_core::status::{self, Status};
 use uanops_core::tools;
 use uanops_core::store::{JsonStore, Store, data_dir};
@@ -26,12 +27,16 @@ pub const USAGE: &str = "usage: uanops <command>
                                               add a project; the rest comes from its package.json
   projects find <folder> [--host wsl:<distro>] [--add [--trust]] [--category <category>] [--json]
                                               the projects in a folder; --add adds those it can start
-  projects import <hexops.config.json> [--host wsl:<distro>]
+  projects import <hexops.config.json> [--host wsl:<distro>] [--trust]
                                               add the projects from the old HexOps
-  projects import --from wsl:<distro>         add the projects registered with UanOps inside a distro
+  projects import --from wsl:<distro> [--trust]   add the projects registered with UanOps inside a distro
   projects start <id> [--production]          run its `dev` script, or build it and run `start`
   projects stop|restart <id>                  end it, or run it again in the same mode
   projects set <id> autostart|restart-on-crash on|off
+  projects set <id> vercel on|off             whether to say that its folder is not linked to Vercel
+  projects set <id> install-scripts main|ask|manager|never
+                                              whether its packages may run a command when they are installed: as in the
+                                              main settings, asked first, as the package manager would, or none
   projects set <id> safe-chain on|off         check what UanOps installs there for malware
   projects set <id> prepare off|security|routine
                                               updates made by themselves and left uncommitted: none, those that fix
@@ -67,7 +72,10 @@ pub const USAGE: &str = "usage: uanops <command>
   patches lint <id> --again | --warn <rule> | --off <rule>
                                               shows what Biome finds now, after changing one rule if you name it
   patches history <id> [--json]               the updates applied to a project
+  patches changes <id> [--json]               what was changed in it, newest first: updates with their checks, and what was
+                                              undone, committed or reinstalled
   packages find <name>[@<version>] [--json]   which projects have it, themselves or through others, as of the last scans
+  packages find <CVE or GHSA number> [--json] which projects it affects, which have a version it does not, and which are unknown
   activity [<id>...] [--problems] [--json]    what UanOps did and noticed, newest first
   notifications list [--new] [--json]         crashes, updates that went wrong and new serious vulnerabilities
   notifications read|clear                    mark all of them as read, or take them off the list
@@ -89,6 +97,9 @@ pub const USAGE: &str = "usage: uanops <command>
   schedule status|on|off                      whether the system runs what is due every hour while no window is open
   schedule run [--now]                        do what is due; --now does everything that is turned on
   vercel list <id> [--json]                   the latest deployments of a project that is linked to Vercel
+  vercel link <id> [<project on Vercel>] [--team <team>] [--json]
+                                              tell UanOps which project there a folder belongs to; without one, lists them.
+                                              Deploys nothing and makes no new project on Vercel
   vercel deploy <id> [--production]           send its folder as it is, and wait until Vercel has built it
   check [--json]                              whether Node.js, Git and the package managers your projects use are there;
                                               ends with 1 when one is missing or too old
@@ -313,15 +324,11 @@ pub fn tools(args: &[String]) -> Result<(), Fail> {
         }
         ["log", id, project] => {
             let t = tools::scanner(id).filter(|t| t.mends()).ok_or(format!("`{id}` keeps no record; `tools list` shows the tools"))?.about();
-            let text = JsonStore::new(data_dir()?).load_record(t.id, project)?;
+            let store = JsonStore::new(data_dir()?);
             if json {
-                print!("{text}");
+                print!("{}", store.load_record(t.id, project)?);
             } else {
-                let all: Vec<_> = uanops_core::record::entries(&text).into_iter().filter(|e| e.change || every).collect();
-                all.iter().for_each(|e| println!("{:>5}  {:<22} {:<28} {}", ago(e.at_ms), e.what, e.package, e.detail));
-                if all.is_empty() {
-                    println!("Nothing was changed yet.");
-                }
+                changes(&store, project, every)?;
             }
         }
         ["run", "gitleaks", ref ids @ ..] if !ids.is_empty() => {
@@ -428,7 +435,7 @@ pub fn activity(args: &[String]) -> Result<(), Fail> {
 
 pub fn packages_verb(args: &[String]) -> Result<(), Fail> {
     let (json, words): (Vec<&String>, Vec<&String>) = args.iter().partition(|a| *a == "--json");
-    let [verb, what] = words[..] else { return Err(Fail::Usage("expected `packages find <name>[@<version>]`".into())) };
+    let [verb, what] = words[..] else { return Err(Fail::Usage("expected `packages find <name>[@<version>]|<CVE or GHSA number>`".into())) };
     if verb != "find" {
         return Err(Fail::Usage(format!("`packages {verb}` is not a command")));
     }
@@ -436,20 +443,54 @@ pub fn packages_verb(args: &[String]) -> Result<(), Fail> {
     let store = JsonStore::new(data_dir()?);
     let projects = store.load_registry()?.projects;
     let scans: Vec<(&str, Scan)> = projects.iter().filter_map(|p| Some((p.id.as_str(), store.load_scan(&p.id)?))).collect();
+    let all: Vec<(&str, Option<&Scan>)> = projects.iter().map(|p| (p.id.as_str(), scans.iter().find(|(id, _)| *id == p.id).map(|x| &x.1))).collect();
+    if search::is_id(what) {
+        return vulnerability(&all, what, !json.is_empty());
+    }
+    let newest = search::newest(scans.iter().map(|x| &x.1), name);
     let mut found = packages::used(scans.iter().map(|(id, s)| (*id, s))).into_iter().find(|u| u.package == name).map_or(Vec::new(), |u| u.uses);
     found.retain(|u| version.is_none_or(|v| u.version.as_deref() == Some(v)));
-    let unread: Vec<&str> = projects.iter().map(|p| p.id.as_str()).filter(|id| !scans.iter().any(|(s, _)| s == id)).collect();
+    let unknown = search::unknown(&all);
+    let unread: Vec<&str> = unknown.iter().map(|u| u.0).filter(|id| !scans.iter().any(|(s, _)| s == id)).collect();
+    let partly: Vec<&str> = unknown.iter().map(|u| u.0).filter(|id| !unread.contains(id)).collect();
     if !json.is_empty() {
-        println!("{}", serde_json::to_string_pretty(&json!({ "uses": found, "not_scanned": unread })).unwrap());
+        println!("{}", serde_json::to_string_pretty(&json!({ "uses": found, "newest": newest, "not_scanned": unread, "not_scanned_completely": partly })).unwrap());
         return Ok(());
     }
     for u in &found {
         println!("{:<28} {:<14} {}{}", u.project, u.version.as_deref().unwrap_or("not locked"), u.range.as_deref().unwrap_or("through others"), u.severity.map_or(String::new(), |s| format!("  {}", s.word())));
     }
     println!("{} of {} scanned projects have {what}.", found.iter().map(|u| &u.project).collect::<std::collections::BTreeSet<_>>().len(), scans.len());
+    if let Some(v) = newest {
+        println!("The newest version is {v}.");
+    }
     if !unread.is_empty() {
         println!("Not scanned, so not known: {}", unread.join(", "));
     }
+    if !partly.is_empty() {
+        println!("Not scanned completely, so not certain: {}", partly.join(", "));
+    }
+    Ok(())
+}
+
+/// Which projects a vulnerability affects, as far as their last scans can tell.
+fn vulnerability(all: &[(&str, Option<&Scan>)], id: &str, json: bool) -> Result<(), Fail> {
+    let found = search::vulnerability(all, id);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&json!({ "vulnerability": found, "not_certain": search::unknown(all).iter().map(|u| u.0).collect::<Vec<_>>() })).unwrap());
+        return Ok(());
+    }
+    let Some(v) = found else {
+        println!("No scan reports {id}. That does not show that no project is affected.");
+        return Ok(());
+    };
+    println!("{}: {} ({}, in {})", v.ids.join(", "), v.title, v.severity.word(), v.packages.join(", "));
+    for h in &v.projects {
+        let standing = match h.standing { search::Standing::Affected => "affected", search::Standing::Unknown => "unknown", search::Standing::NotAffected => "not affected" };
+        let copies: Vec<String> = h.copies.iter().map(|(n, v)| if v.is_empty() { n.clone() } else { format!("{n} {v}") }).collect();
+        println!("{:<28} {:<13} {:<28} {}", h.project, standing, copies.join(", "), h.note);
+    }
+    println!("{} without the package.", v.without);
     Ok(())
 }
 
@@ -509,7 +550,7 @@ pub fn settings(args: &[String]) -> Result<(), Fail> {
             // One for each name, in the same order.
             let now: [String; NAMES.len()] = [time(s.status_secs), format!("{}h", s.reuse_hours), if s.scan_hours == 0 { "never".into() } else { format!("{}h", s.scan_hours) }, format!("{}h", s.hour), if s.ports.is_empty() { "off".into() } else { uanops_core::settings::span(&s.ports) }, s.editor.command().into(),
                 s.terminal.id().into(), on(s.companions.contains("claude-desktop")), on(s.companions.contains("orca")), on(s.companions.contains("hermes")), on(s.vercel), on(!s.off.contains("cve-lite")), on(s.new_gates.contains("safe-chain")), on(s.gitleaks),
-                on(s.rules.offline), if s.rules.osv.is_empty() { "off".into() } else { s.rules.osv.clone() }, s.rules.age_hours.map_or("own".into(), |h| format!("{h}h")), set(&s.rules.free), set(&s.rules.registries), on(s.rules.encoded), on(s.rules.strict), on(s.rules.block), if s.light { "light" } else { "dark" }.into(),
+                on(s.rules.offline), if s.rules.osv.is_empty() { "off".into() } else { s.rules.osv.clone() }, s.rules.age_hours.map_or("own".into(), |h| format!("{h}h")), set(&s.rules.free), set(&s.rules.registries), on(s.rules.encoded), on(s.rules.strict), on(s.rules.block), s.rules.build_rule.id().into(), if s.light { "light" } else { "dark" }.into(),
                 if s.webhook.url.is_empty() { "off".into() } else { s.webhook.host().to_string() }, on(s.webhook.crashes), on(s.webhook.critical), on(s.summary)];
             for ((name, says), now) in NAMES.iter().zip(now) {
                 println!("{name:<20} {now:<18} {says}");
@@ -548,13 +589,69 @@ pub fn release(args: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
+fn link_vercel(words: &[&str]) -> Result<(), Fail> {
+    use uanops_core::vercel;
+    let (mut rest, mut team, mut json) = (Vec::new(), None, false);
+    let mut it = words.iter();
+    while let Some(w) = it.next() {
+        match *w {
+            "--team" => team = Some(*it.next().ok_or(Fail::Usage("--team needs a value".into()))?),
+            "--json" => json = true,
+            f if f.starts_with('-') => return Err(Fail::Usage(format!("unknown option {f}"))),
+            w => rest.push(w),
+        }
+    }
+    let (id, name) = match rest[..] {
+        [id] => (id, None),
+        [id, name] => (id, Some(name)),
+        _ => return Err(Fail::Usage("expected `vercel link <id> [<project on Vercel>] [--team <team>]`".into())),
+    };
+    let store = JsonStore::new(data_dir()?);
+    let p = store.load_registry()?.projects.into_iter().find(|p| p.id == id).ok_or(format!("no project `{id}`; `projects list` shows them all"))?;
+    let host = Hosts::new(AGENT).get(&p.host)?;
+    let mut teams = vercel::teams(host.as_ref(), &p)?;
+    if let Some(want) = team {
+        teams.retain(|t| [&t.slug, &t.name, &t.id].iter().any(|x| x.as_str() == want));
+        if teams.is_empty() {
+            return Err(format!("no team `{want}` on Vercel").into());
+        }
+    }
+    let mut all = Vec::new();
+    for t in teams {
+        for site in vercel::sites(host.as_ref(), &p, &t)? {
+            all.push((t.clone(), site));
+        }
+    }
+    let Some(name) = name else {
+        if json {
+            println!("{}", json!(all.iter().map(|(t, s)| json!({ "team": t.slug, "project": s.name, "url": s.url })).collect::<Vec<_>>()));
+        } else {
+            for (t, s) in &all { println!("{:<32} {:<24} {}", s.name, t.slug, s.url); }
+        }
+        return Ok(());
+    };
+    all.retain(|(_, s)| s.name == name || s.id == name);
+    match &all[..] {
+        [] => Err(format!("no project `{name}` on Vercel; `vercel link {id}` lists them").into()),
+        [(team, site)] => {
+            vercel::link(host.as_ref(), &store, &p, team, site)?;
+            if json { println!("{}", json!({ "id": id, "team": team.slug, "project": site.name })) } else { println!("Linked {} to {} of {}", p.name, site.name, team.name) }
+            Ok(())
+        }
+        _ => Err(format!("more than one team has a project `{name}`; say which with --team").into()),
+    }
+}
+
 pub fn vercel(args: &[String]) -> Result<(), Fail> {
     use uanops_core::vercel;
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words.first() == Some(&"link") {
+        return link_vercel(&words[1..]);
+    }
     let (id, flag) = match words[..] {
         ["list" | "deploy", id] => (id, false),
         ["list", id, "--json"] | ["deploy", id, "--production"] => (id, true),
-        _ => return Err(Fail::Usage("expected `vercel list <id> [--json]` or `vercel deploy <id> [--production]`".into())),
+        _ => return Err(Fail::Usage("expected `vercel list <id> [--json]`, `vercel link <id>` or `vercel deploy <id> [--production]`".into())),
     };
     let store = JsonStore::new(data_dir()?);
     let p = store.load_registry()?.projects.into_iter().find(|p| p.id == id).ok_or(format!("no project `{id}`; `projects list` shows them all"))?;
@@ -678,8 +775,8 @@ pub fn projects(args: &[String]) -> Result<(), Fail> {
         return Err(Fail::Usage("--add goes with `find`".into()));
     }
     let find_in = words.first() == Some(&"find") && all && given.keys().all(|k| *k == "--category");
-    if trust && words.first() != Some(&"add") && !(words.first() == Some(&"find") && all) {
-        return Err(Fail::Usage("--trust goes with `add` and `find --add`".into()));
+    if trust && !matches!(words.first(), Some(&("add" | "import"))) && !(words.first() == Some(&"find") && all) {
+        return Err(Fail::Usage("--trust goes with `add`, `import` and `find --add`".into()));
     }
     if !given.is_empty() && words.first() != Some(&"add") && !find_in {
         return Err(Fail::Usage("--name, --category and --port go with `add`".into()));
@@ -739,6 +836,8 @@ pub fn projects(args: &[String]) -> Result<(), Fail> {
             let setting = match what {
                 "autostart" => Setting::Autostart(on()?),
                 "restart-on-crash" => Setting::RestartOnCrash(on()?),
+                "vercel" => Setting::Vercel(on()?),
+                "install-scripts" => Setting::Builds(match value { "main" => None, _ => Some(builds::Rule::from_id(value).ok_or(Fail::Usage("`install-scripts` is `main`, `ask`, `manager` or `never`".into()))?) }),
                 "prepare" => Setting::Prepare(Prepare::ALL.into_iter().find(|x| x.id() == value).ok_or(Fail::Usage("`prepare` is `off`, `security` or `routine`".into()))?),
                 "safe-chain" => Setting::Gate(what.into(), on()?),
                 "hold" | "release" => Setting::Hold(value.into(), what == "hold"),
@@ -831,16 +930,13 @@ pub fn projects(args: &[String]) -> Result<(), Fail> {
             Ok(())
         }
         ["import"] if from.is_some() => {
-            let done = control::add_from_distro(&hosts, &store, &from.unwrap())?;
+            let done = control::add_from_distro(&hosts, &store, &from.unwrap(), &if trust { control::Trust::All } else { control::Trust::Nobody })?;
             imported(&store, &done, json);
             Ok(())
         }
         ["import", file] => {
             let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-            let mut r = store.load_registry()?;
-            let done = import(&text, &host, &mut r)?;
-            r.gate(&done.added, &store.load_settings()?.new_gates);
-            store.save_registry(&r)?;
+            let done = control::import_file(&hosts, &store, &text, &host, &if trust { control::Trust::All } else { control::Trust::Nobody })?;
             imported(&store, &done, json);
             Ok(())
         }
@@ -854,6 +950,15 @@ fn imported(store: &JsonStore, done: &Imported, json: bool) {
         return;
     }
     println!("Added {} projects, {} were already here.", done.added.len(), done.skipped.len());
+    for w in &done.waiting {
+        match &w.problem {
+            Some(e) => eprintln!("{} is left out, because UanOps could not check its Git settings: {e}", w.name),
+            None => eprintln!("{} is left out, because the Git settings in {} start programs as soon as UanOps looks at it:\n  {}", w.name, w.path, w.starts.join("\n  ")),
+        }
+    }
+    if !done.waiting.is_empty() {
+        eprintln!("If you trust these folders, run this again with --trust. What is here already stays as it is.");
+    }
     if !done.not_carried_over.is_empty() {
         let names: Vec<_> = done.not_carried_over.iter().map(String::as_str).collect();
         println!("Not carried over yet: {}.", names.join(", "));
@@ -1243,6 +1348,16 @@ fn overrides(args: &[String]) -> Result<(), Fail> {
     if done.good() { Ok(()) } else { Err("the overrides are fixed in the folder, but a check fails since then".to_string().into()) }
 }
 
+/// What was changed in a project, newest first; with `every`, also what a tool only looked at.
+fn changes(store: &JsonStore, id: &str, every: bool) -> Result<(), String> {
+    let all: Vec<_> = uanops_core::record::history(store, id)?.into_iter().filter(|e| e.change || every).collect();
+    all.iter().for_each(|e| println!("{:>5}  {:<22} {:<28} {}", ago(e.at_ms), e.what, e.package, e.detail));
+    if all.is_empty() {
+        println!("Nothing was changed yet.");
+    }
+    Ok(())
+}
+
 pub fn patches(args: &[String]) -> Result<(), Fail> {
     if args.first().is_some_and(|a| a == "lint") {
         return lint(&args[1..]);
@@ -1259,6 +1374,23 @@ pub fn patches(args: &[String]) -> Result<(), Fail> {
     if args.first().is_some_and(|a| a == "commit-all") {
         return commit_all(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "changes") {
+        let (id, as_json) = match args[1..].iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [id] => (id, false),
+            [id, "--json"] | ["--json", id] => (id, true),
+            _ => return Err(Fail::Usage("expected `patches changes <id> [--json]`".into())),
+        };
+        let store = JsonStore::new(data_dir()?);
+        if store.load_registry()?.get(id).is_none() {
+            return Err(format!("no project `{id}`; `projects list` shows them all").into());
+        }
+        if as_json {
+            println!("{}", json!(uanops_core::record::lines(&store, id)?));
+        } else {
+            changes(&store, id, false)?;
+        }
+        return Ok(());
+    }
     let (mut words, mut json, mut force) = (Vec::new(), false, false);
     for a in args {
         match a.as_str() {
@@ -1269,7 +1401,7 @@ pub fn patches(args: &[String]) -> Result<(), Fail> {
         }
     }
     let Some((verb @ ("scan" | "list"), ids)) = words.split_first().map(|(v, i)| (*v, i)) else {
-        return Err(Fail::Usage("expected `patches scan|list|apply|scripts|overrides|lint|undo|commit|commit-all|pr|history|reinstall`".into()));
+        return Err(Fail::Usage("expected `patches scan|list|apply|scripts|overrides|lint|undo|commit|commit-all|pr|history|changes|reinstall`".into()));
     };
     let store = JsonStore::new(data_dir()?);
     let mut projects = store.load_registry()?.projects;

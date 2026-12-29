@@ -72,7 +72,7 @@ Do not turn off the protection of your system for UanOps. If a checksum does not
 
 ## Compare the checksum
 
-It tells you that the file is complete and is the one that was published. The right values are in `SHA256SUMS`, next to the download.
+It tells you that the file is complete and is the one that was published. The right value is next to the download, in the file with the same name and `.sha256` at the end. `SHA256SUMS` holds the values of all files.
 
 In PowerShell, with the name of your file:
 
@@ -83,7 +83,7 @@ Get-FileHash .\uanops-<version>-windows-x64-setup.exe
 On Linux, in the folder with both files:
 
 ```
-sha256sum --check --ignore-missing SHA256SUMS
+sha256sum --check uanops-<version>-linux-x64.deb.sha256
 ```
 
 On a Mac, with the name of your file:

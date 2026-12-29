@@ -18,6 +18,8 @@ uanops projects logs <project>
 uanops projects browser <project>
 ```
 
+`projects import <file>` takes over the projects of the old HexOps, and `projects import --from wsl:<distro>` those registered with the UanOps inside a distro. Each folder is checked first. A project is left out if its Git settings start programs of their own, or if they cannot be checked, and UanOps says which and why. If you trust those folders, run the same command again with `--trust`.
+
 ## Updates and security
 
 ```

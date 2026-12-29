@@ -19,10 +19,10 @@ use uanops_core::hosts::Hosts;
 use uanops_core::packages::{self, Scan, Severity};
 use uanops_core::patch::{self as patches, Patch, Wording};
 use uanops_core::project::{self, Details, Task};
-use uanops_core::registry::{HostId, Prepare, Project, Registry};
+use uanops_core::registry::{HostId, Prepare, Project, Registry, Waiting};
 use uanops_core::schedule::{self, Told};
 use uanops_core::veil::Veil;
-use uanops_core::vercel::{self, Deployment, Stage};
+use uanops_core::vercel::{self, Deployment, Site, Stage, Team};
 use uanops_core::wake;
 use uanops_core::leaks::{self, GITLEAKS, Leak};
 use uanops_core::project::Pushed;
@@ -407,6 +407,11 @@ pub fn install_tool(s: &mut State, tool: &'static About) {
 }
 
 enum Msg {
+    /// The projects of a distro that were not added with the others.
+    Copied(String, Result<Vec<Waiting>, String>),
+    /// The teams on Vercel, and the projects of the one with this number.
+    Sites(String, usize, Result<(Vec<Team>, Vec<Site>), String>),
+    Linked(String, Result<(), String>),
     /// The WSL distros that do not answer now.
     Silent(Vec<String>),
     Deployments(String, Result<Vec<Deployment>, String>),
@@ -912,9 +917,27 @@ fn apply(s: &mut State, m: Msg) {
             s.busy.remove(&id);
             if problem.is_some() {
                 s.notice = problem;
-            } else if s.page == ADD && s.distros.contains(&id) {
-                // Its project list was copied.
-                s.page = 1;
+            }
+            refresh(s);
+        }
+        Msg::Copied(distro, left) => {
+            s.busy.remove(&distro);
+            match left {
+                Err(e) => s.notice = Some(e),
+                Ok(left) if left.is_empty() => {
+                    s.add.waiting = None;
+                    if s.page == ADD { s.page = 1; }
+                }
+                Ok(left) => {
+                    // With projects in the list, the first screen is no longer the one to add some.
+                    if s.page != ADD && !s.apps.is_empty() {
+                        s.notice = Some(format!("Some projects from {distro} wait for your answer: open Add project."));
+                    } else {
+                        s.page = ADD;
+                    }
+                    s.add.ticks.clear();
+                    s.add.waiting = Some((distro, left));
+                }
             }
             refresh(s);
         }
@@ -1039,6 +1062,19 @@ fn apply(s: &mut State, m: Msg) {
         Msg::Veil(id, v) => if s.open.id == id {
             s.open.veil = v.ok();
         },
+        Msg::Sites(id, team, found) => if let Some(l) = s.deploys.linking.as_mut().filter(|l| l.id == id && (l.teams.is_empty() || l.team == team)) {
+            match found {
+                Ok((teams, sites)) => (l.teams, l.sites) = (teams, Some(sites)),
+                Err(e) => l.problem = Some(e),
+            }
+        },
+        Msg::Linked(id, r) => {
+            match r {
+                Ok(()) => s.deploys.linking = None,
+                Err(e) => if let Some(l) = s.deploys.linking.as_mut().filter(|l| l.id == id) { (l.busy, l.problem) = (false, Some(e)); },
+            }
+            if s.open.id == id { read_details(s); }
+        }
         Msg::Deployments(id, all) => {
             s.deploys.loading.remove(&id);
             s.deploys.lists.insert(id, all);
@@ -1220,7 +1256,7 @@ pub fn tally(s: &mut State) {
             // Sample projects are not registered anywhere.
             None => {
                 blank = Project { id: a.id.clone(), name: a.name.clone(), path: a.path.clone(), port: a.port, category: String::new(), description: String::new(),
-                    host: Default::default(), scripts: Default::default(), holds: Default::default(), gates: Default::default(), builds: Default::default(), rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: Default::default() };
+                    host: Default::default(), scripts: Default::default(), holds: Default::default(), gates: Default::default(), builds: Default::default(), build_rule: None, rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, not_on_vercel: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: Default::default() };
                 &blank
             }
         };
@@ -1448,15 +1484,15 @@ pub fn act(s: &mut State, i: usize, what: Action) {
     });
 }
 
-/// Brings in the projects registered inside a distro.
-pub fn add_from_distro(s: &mut State, distro: String) {
+/// Brings in the projects registered inside a distro. `trusted` are those left out before that the person agreed to.
+pub fn add_from_distro(s: &mut State, distro: String, trusted: Vec<Waiting>) {
     let Some(link) = s.link.as_ref().filter(|_| !s.busy.contains_key(&distro)) else { return };
     s.busy.insert(distro.clone(), "Connecting");
     s.notice = None;
     let (post, hosts) = (link.post.clone(), link.hosts.clone());
     std::thread::spawn(move || {
-        let done = store().and_then(|d| control::add_from_distro(&hosts, &d, &distro));
-        post.send(Msg::Acted(distro, done.err()));
+        let done = store().and_then(|d| control::add_from_distro(&hosts, &d, &distro, &control::Trust::Shown(&trusted)));
+        post.send(Msg::Copied(distro, done.map(|d| d.waiting)));
     });
 }
 
@@ -1543,9 +1579,10 @@ fn read_details(s: &State) {
         if let Ok(h) = hosts.get(&p.host) {
             post.send(Msg::Checks(p.id.clone(), patches::checks(h.as_ref(), &p)));
             if let Ok(all) = store().and_then(|d| patches::history(h.as_ref(), &d, &p)) {
-                post.send(Msg::Past(p.id, all));
+                post.send(Msg::Past(p.id.clone(), all));
             }
         }
+        post.send(Msg::Record(p.id.clone(), store().and_then(|d| uanops_core::record::history(&d, &p.id))));
     });
 }
 
@@ -1689,12 +1726,12 @@ pub fn show_line(s: &mut State, i: usize, file: String, line: u32) {
     let (post, editor) = (link.post.clone(), s.settings.editor);
     std::thread::spawn(move || if let Err(e) = crate::launch::at(&p, &file, line, editor) { post.send(Msg::Notice(capital(&e))); });
 }
-/// Reads what a tool recorded about the open project.
-pub fn read_record(s: &State, tool: &'static About) {
+/// Reads what was changed in the open project.
+pub fn read_record(s: &State) {
     let (Some(link), id) = (&s.link, s.open.id.clone()) else { return };
     let post = link.post.clone();
     std::thread::spawn(move || {
-        let r = store().and_then(|d| d.load_record(tool.id, &id)).map(|t| uanops_core::record::entries(&t));
+        let r = store().and_then(|d| uanops_core::record::history(&d, &id));
         post.send(Msg::Record(id, r));
     });
 }
@@ -1843,6 +1880,43 @@ pub fn finish(s: &mut State, i: usize, how: Finish) {
             r
         }();
         post.send(Msg::Acted(p.id, done.err().map(|e| format!("Could not {verb}: {e}"))));
+    });
+}
+
+/// Asks Vercel which projects there are, to link the folder to one.
+pub fn find_teams(s: &mut State, i: usize) {
+    let Some(a) = s.apps.get(i) else { return };
+    s.deploys.linking = Some(super::ui::deploys::Linking { id: a.id.clone(), ..Default::default() });
+    ask_sites(s, 0);
+}
+pub fn find_sites(s: &mut State, team: usize) {
+    if let Some(l) = s.deploys.linking.as_mut().filter(|l| !l.busy) {
+        (l.team, l.sites, l.problem) = (team, None, None);
+        l.find.clear();
+        ask_sites(s, team);
+    }
+}
+fn ask_sites(s: &State, team: usize) {
+    let (Some(link), Some(l)) = (&s.link, &s.deploys.linking) else { return };
+    let Some(p) = s.apps.iter().find(|a| a.id == l.id).and_then(|a| a.project.clone()) else { return };
+    let (post, hosts, known) = (link.post.clone(), link.hosts.clone(), l.teams.clone());
+    std::thread::spawn(move || {
+        let found = hosts.get(&p.host).and_then(|h| {
+            let teams = if known.is_empty() { vercel::teams(h.as_ref(), &p)? } else { known };
+            let sites = vercel::sites(h.as_ref(), &p, teams.get(team).ok_or("this team is gone")?)?;
+            Ok((teams, sites))
+        });
+        post.send(Msg::Sites(p.id, team, found));
+    });
+}
+pub fn link_site(s: &mut State, i: usize, site: Site) {
+    let (Some(link), Some(p)) = (&s.link, s.apps.get(i).and_then(|a| a.project.clone())) else { return };
+    let Some((l, team)) = s.deploys.linking.as_mut().filter(|l| l.id == p.id && !l.busy).and_then(|l| l.teams.get(l.team).cloned().map(|t| (l, t))) else { return };
+    l.busy = true;
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    std::thread::spawn(move || {
+        let r = hosts.get(&p.host).and_then(|h| vercel::link(h.as_ref(), &store()?, &p, &team, &site));
+        post.send(Msg::Linked(p.id, r));
     });
 }
 
@@ -2033,7 +2107,9 @@ fn find_distros(s: &State) {
 }
 
 pub fn open_add(s: &mut State) {
-    (s.page, s.notice, s.add) = (ADD, None, Default::default());
+    // What waits for an answer still does.
+    let waiting = s.add.waiting.take();
+    (s.page, s.notice, s.add) = (ADD, None, super::ui::add::Form { waiting, ..Default::default() });
     get_ready(s, false);
 }
 

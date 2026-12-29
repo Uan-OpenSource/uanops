@@ -131,7 +131,7 @@ pub(super) fn bar(s: &State, p: &Pal) -> Option<El> {
         tip(if any { e.focusable(true).on_press(move |s: &mut State| step(s, back)) } else { e }, key)
     };
     let mut out = row().h(38.0).px(14.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], p.line)
-        .child(row().gap(2.0).child(arrow("go-back", "Back", "Alt+Left", true)).child(arrow("go-forward", "Forward", "Alt+Right", false)));
+        .child(row().gap(2.0).child(arrow("go-back", "Back", tips::keys("Alt+Left", "Option+Left"), true)).child(arrow("go-forward", "Forward", tips::keys("Alt+Right", "Option+Right"), false)));
     let way = way(s);
     let last = way.len() - 1;
     for (n, (name, go)) in way.into_iter().enumerate() {

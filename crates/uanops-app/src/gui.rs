@@ -318,7 +318,7 @@ fn recorded(s: &mut State) {
     let line = |ago: u64, what: &str, package: &str, detail: &str, change, bad| uanops_core::record::Entry { at_ms: uanops_core::packages::now_ms() - ago * 60_000, what: what.into(), package: package.into(), detail: detail.into(), change, bad };
     (s.open.recorded, s.open.record) = (true, Some(Ok(vec![
         line(12, "Check finished", "", "4 found", false, false), line(12, "Vulnerability seen", "quayrouter 4.2.0", "critical: CVE-2026-1000", false, false), line(12, "Check begun", "", "", false, false),
-        line(300, "Committed", "", "4be1c02a chore(deps): clean up 2 overrides", true, false), line(304, "Installed and checked", "", "chore(deps): clean up 2 overrides", true, false),
+        line(300, "Committed", "", "4be1c02a chore(deps): clean up 2 overrides", true, false), line(304, "Installed and checked", "3 packages", "quayrouter 4.2.0 to 4.2.3, knotparse 2.1.0 to 2.1.4, harbourfetch 1.8.2 to 1.9.0. Passed: Types, Tests; failed: Build; not run: Lint", true, true),
         line(305, "Override fixed", "harbourfetch", "OA009: override removed", true, false), line(305, "Override fixed", "gullsocket", "OA009: override removed", true, false), line(2000, "Put back", "", "reefmatch would be vulnerable again without this override", true, true)])));
 }
 /// Updates that wait in many projects: fine, behind the remote, never checked, and with something wrong.
@@ -381,7 +381,7 @@ fn fixture_scans(s: &mut State) {
     let old = |name: &str, from: &str, latest: &str, size| Outdated { name: name.into(), current: some(from), latest: latest.into(), size, dev: false };
     let find = |package: &str, severity, title: &str, from: &str, fix| Finding {
         package: package.into(), severity, current: some(from), fix, breaking: false, direct: true, via: vec![], holders: vec![],
-        advisories: vec![Advisory { title: title.into(), severity, url: Some(format!("https://github.com/advisories/GHSA-{package}-0000")), cves: vec!["CVE-2026-00000".into()], seen_by: vec!["npm audit".into(), "CVE Lite".into()], used: (package == "quayrouter").then(|| vec!["app/routes.ts".into(), "app/harbour/page.tsx".into()]), likely: Some(594) }],
+        advisories: vec![Advisory { title: title.into(), severity, url: Some(format!("https://github.com/advisories/GHSA-{package}-0000")), cves: vec![format!("CVE-2026-{}", 10000 + package.bytes().map(u32::from).sum::<u32>())], seen_by: vec!["npm audit".into(), "CVE Lite".into()], used: (package == "quayrouter").then(|| vec!["app/routes.ts".into(), "app/harbour/page.tsx".into()]), likely: Some(594) }],
     };
     for (i, a) in s.apps.iter().enumerate() {
         let mut outdated = vec![old("@types/node", "26.6.5", "26.6.12", Size::Patch), old("typescript", "6.0.3", "7.1.2", Size::Major)];
@@ -455,6 +455,16 @@ fn leaks(s: &mut State) {
     s.apps[at].ahead = 2;
     let one = |rule: &str, file: &str, line, commit: &str| Leak { rule: rule.into(), file: file.into(), line, commit: commit.into(), id: format!("{commit}:{file}:{rule}:{line}") };
     s.leaks.insert(s.apps[s.sel].id.clone(), vec![one("generic-api-key", "scripts/import-tides.ts", 14, "4be19c02d7"), one("github-pat", "src/reports/publish.ts", 8, "a91f3e77b0")]);
+}
+
+fn unlinked(s: &mut State) {
+    use uanops_core::vercel::{Site, Team};
+    (s.page, s.tab, s.settings.vercel) = (10, 0, true);
+    if let Some(Ok(d)) = &mut s.open.details { d.vercel = None; }
+    let team = |name: &str| Team { id: name.into(), slug: name.into(), name: name.into(), current: false };
+    let site = |name: &str, url: &str| Site { id: name.into(), name: name.into(), url: url.into() };
+    s.deploys.linking = Some(ui::deploys::Linking { id: s.apps[s.sel].id.clone(), teams: vec![team("Harbour Works"), team("Tide Lab")],
+        sites: Some(vec![site("tidepool", "https://tidepool.example"), site("ledger-api", ""), site("paper-lantern", "https://paper-lantern.vercel.app")]), ..Default::default() });
 }
 
 fn fixture_deploys(s: &mut State) {
@@ -639,6 +649,8 @@ pub fn run() {
             ("live-scripts-light", |s| { fixture(s); updating(s, 0); s.light = true; s.open.everywhere = true; asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", None)]); }),
             ("live-scripts-answered", |s| { fixture(s); updating(s, 0); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", Some(true))]); }),
             ("live-scripts-dash", |s| { fixture(s); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", None)]); s.page = 0; }),
+            ("live-scripts-main", |s| { fixture(s); s.page = crate::ui::PREFERENCES; s.settings.rules.build_rule = uanops_core::builds::Rule::Manager; }),
+            ("live-scripts-decided", |s| { fixture(s); updating(s, 0); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", None)]); s.settings.rules.build_rule = uanops_core::builds::Rule::Never; }),
             ("live-scripts-settings", |s| { fixture(s); fixture_checks(s, true); asks(s, &[("knotparse", "8.2.0", "postinstall: node scripts/build.js", Some(true)), ("sailmaker", "0.35.1", "install: node install/check.js || node-gyp rebuild", Some(false))]); (s.page, s.tab) = (10, ui::project::SETTINGS); }),
             ("live-update-no-gate", |s| {
                 fixture(s); s.page = 10; s.tab = 3; (s.apps[1].on, s.apps[1].ours) = (false, false);
@@ -682,11 +694,14 @@ pub fn run() {
             ("live-logs-project", |s| { fixture(s); s.page = ui::LOGS; s.logs.project = Some(s.apps[1].id.clone()); }),
             ("live-project-logs", |s| { fixture(s); s.page = ui::DETAIL; s.sel = 1; s.tab = ui::project::OUTPUT; s.open.log = Some(ui::project::Log::Server); }),
             ("live-project-activity", |s| { fixture(s); s.page = ui::DETAIL; s.sel = 1; s.tab = ui::project::OUTPUT; s.open.log = Some(ui::project::Log::Activity); }),
+            ("live-project-changes", |s| { fixture(s); recorded(s); s.open.recorded = false; s.page = ui::DETAIL; s.sel = 1; s.tab = ui::project::OUTPUT; s.open.log = Some(ui::project::Log::Changes); }),
             ("live-project-update-log", |s| { fixture(s); s.page = ui::DETAIL; s.sel = 1; s.tab = ui::project::OUTPUT; s.open.log = Some(ui::project::Log::Update); s.log = (uanops_core::patch::log_id(&s.apps[1].id), "$ npm install --no-audit --no-fund\nadded 2 packages, and changed 3 packages in 8s\n\n$ npm run build\n> next build\n\n  Next.js 16.5.3 (Turbopack)\n  Compiled successfully in 6.1s\n".into()); }),
             ("live-logs-empty", |s| { fixture(s); s.page = ui::LOGS; s.events.clear(); }),
             ("live-deps", |s| { fixture(s); s.page = ui::DEPENDENCIES; s.deps.package = Some("react".into()); }),
             ("live-deps-light", |s| { fixture(s); s.page = ui::DEPENDENCIES; s.light = true; s.deps.show = 3; s.deps.package = Some("next".into()); }),
             ("live-deps-packages", |s| { fixture(s); s.page = ui::DEPENDENCIES; s.deps.package = Some("eslint".into()); }),
+            ("live-deps-vulnerability", |s| { fixture(s); s.page = ui::DEPENDENCIES; s.deps.find.text = "ghsa-quayrouter-0000".into(); }),
+            ("live-deps-unreported", |s| { fixture(s); s.page = ui::DEPENDENCIES; s.deps.find.text = "CVE-2026-1".into(); }),
             ("live-deps-first", |s| { fixture(s); s.page = ui::DEPENDENCIES; s.scans.clear(); live::tally(s); scanning(s, 3); }),
             ("live-notices", |s| { fixture(s); s.page = ui::NOTICES; }),
             ("live-notices-light", |s| { fixture(s); s.page = ui::NOTICES; s.light = true; s.sorts.insert("notices".into(), (2, false)); }),
@@ -712,7 +727,7 @@ pub fn run() {
             ("live-companions", |s| { fixture(s); s.page = 10; s.settings.companions = uanops_core::settings::Companion::ALL.iter().map(|x| x.id().to_string()).collect(); }),
             ("live-settings", |s| { fixture(s); s.page = 10; s.tab = 4; }),
             ("live-settings-options", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); s.plugins.base = Some(None); s.settings.gitleaks = true; }),
-            ("live-settings-database", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); s.settings.gitleaks = true; s.settings.rules = uanops_core::tools::Rules { builds: Default::default(), offline: true, osv: String::new(), age_hours: Some(72), free: ["@tidepool/charts".to_string()].into(), registries: ["npm.tidepool.example".to_string()].into(), encoded: true, strict: false, block: true };
+            ("live-settings-database", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); s.settings.gitleaks = true; s.settings.rules = uanops_core::tools::Rules { builds: Default::default(), build_rule: Default::default(), offline: true, osv: String::new(), age_hours: Some(72), free: ["@tidepool/charts".to_string()].into(), registries: ["npm.tidepool.example".to_string()].into(), encoded: true, strict: false, block: true };
                 s.plugins.base = Some(Some(uanops_core::packages::now_ms() - 9 * 86_400_000)); }),
             ("live-dash-database", |s| { fixture(s); plugins(s); s.settings.rules.offline = true; s.plugins.base = Some(Some(uanops_core::packages::now_ms() - 9 * 86_400_000)); }),
             ("live-safety-database", |s| { fixture(s); (s.page, s.tab) = (10, 6); s.settings.rules.offline = true; for c in s.scans.values_mut().flatten() { c.base = Some(uanops_core::packages::now_ms() - 9 * 86_400_000); } }),
@@ -732,11 +747,17 @@ pub fn run() {
             }),
             ("live-deploys", |s| { fixture(s); fixture_deploys(s); }),
             ("live-deploys-light", |s| { fixture(s); fixture_deploys(s); s.light = true; }),
+            ("live-unlinked", |s| { fixture(s); unlinked(s); s.deploys.linking = None; }),
+            ("live-linking", |s| { fixture(s); unlinked(s); }),
             ("live-deploys-none", |s| { fixture(s); fixture_deploys(s); s.log.0.clear(); s.deploys.now.clear(); let id = s.apps[s.sel].id.clone(); s.deploys.lists.insert(id, Err("Vercel is not signed in where this project lives. Run `vercel login` in its terminal".into())); }),
             ("live-crashed", |s| { fixture(s); s.page = 10; s.sel = 4; s.notice = Some("Could not start Fieldnotes: port 3004 is already in use by something UanOps did not start".into()); }),
             ("live-checking", |s| { s.source = Source::Live; s.apps.iter_mut().for_each(|a| (a.checking, a.on, a.changed) = (true, false, 0)); }),
             ("live-add", |s| { fixture(s); add_form(s); }),
             ("live-add-trust", |s| { fixture(s); add_form(s); s.add.found.as_mut().unwrap().starts = vec!["filter.sync.clean = node tools/sync.js".into(), "core.sshcommand = ./tools/ssh.sh".into()]; }),
+            ("live-add-waiting", |s| { fixture(s); add_form(s); s.add = Default::default(); s.distros = vec!["Debian".into()]; s.add.waiting = Some(("Debian".into(), vec![
+                uanops_core::registry::Waiting { id: "orchard".into(), name: "Orchard".into(), path: "/home/me/work/orchard".into(), starts: vec!["filter.sync.clean = node tools/sync.js".into(), "core.sshcommand = ./tools/ssh.sh".into()], problem: None },
+                uanops_core::registry::Waiting { id: "fieldnotes".into(), name: "Fieldnotes".into(), path: "/home/me/work/fieldnotes".into(), starts: vec![], problem: Some("there is no folder /home/me/work/fieldnotes".into()) },
+            ])); s.add.ticks.insert("orchard".into()); }),
             ("live-add-packages", |s| { fixture(s); add_form(s); s.add.found.as_mut().unwrap().packages = true; }),
             ("live-add-many-packages", |s| { fixture(s); s.page = ui::ADD; fixture_found(s, 5); let mut m = s.add.many.take().unwrap(); m.found[1..].iter_mut().for_each(|f| f.packages = true); s.add.list(m, "Projects"); }),
             ("live-first-packages", |s| { first_run(s, true); fixture_found(s, 40); let mut m = s.add.many.take().unwrap(); m.found.iter_mut().for_each(|f| f.packages = true); s.add.list(m, "Projects"); s.light = true; }),
@@ -744,6 +765,7 @@ pub fn run() {
             ("live-add-folder", |s| { fixture(s); add_form(s); s.add.found = None; s.add.problem = Some("There is no folder ~/work/orchard in Debian.".into()); s.add.path = TextEdit::new("~/work/orchard"); }),
             ("live-empty", |s| { s.source = Source::Live; s.apps.clear(); }),
             ("live-mac", |s| { fixture(s); s.mac = true; }),
+            ("live-mac-terminal", |s| { fixture(s); terminals(s); s.mac = true; }),
             ("live-silent", |s| { fixture(s); s.silent = vec!["Ubuntu-24.04".into()]; }),
             ("live-first-run", |s| { first_run(s, true); }),
             ("live-first-run-light", |s| { first_run(s, true); s.light = true; s.distros = vec!["Ubuntu-24.04".into(), "Debian".into()]; }),

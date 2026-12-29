@@ -22,6 +22,30 @@ pub struct Build {
 }
 pub type Builds = BTreeMap<String, Build>;
 
+/// What becomes of install scripts that nobody gave an answer about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rule {
+    #[default]
+    Ask,
+    /// They run where the package manager would run them.
+    Manager,
+    /// None runs: not what was allowed or approved, and not the project's own.
+    Never,
+}
+impl Rule {
+    pub const ALL: [Rule; 3] = [Rule::Ask, Rule::Manager, Rule::Never];
+    pub fn id(self) -> &'static str {
+        match self { Rule::Ask => "ask", Rule::Manager => "manager", Rule::Never => "never" }
+    }
+    pub fn name(self) -> &'static str {
+        match self { Rule::Ask => "Ask me", Rule::Manager => "Same as my package manager", Rule::Never => "Never run" }
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.id() == id)
+    }
+}
+
 /// An installed package that has install scripts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Built {
@@ -143,8 +167,16 @@ pub fn answer(store: &dyn Store, id: &str, name: &str, allow: Option<bool>, ever
     Ok(())
 }
 
-/// What still waits for an answer in a project, with its name.
-pub fn waiting(p: &crate::registry::Project) -> Vec<(&str, &Build)> {
+/// The rule for a project: its own, or the one for all.
+pub fn rule(p: &crate::registry::Project, all: Rule) -> Rule {
+    p.build_rule.unwrap_or(all)
+}
+
+/// What still waits for an answer in a project, with its name. `all` is the rule for all projects.
+pub fn waiting(p: &crate::registry::Project, all: Rule) -> Vec<(&str, &Build)> {
+    if rule(p, all) != Rule::Ask {
+        return Vec::new();
+    }
     p.builds.iter().filter(|b| b.1.allow.is_none()).map(|(n, b)| (n.as_str(), b)).collect()
 }
 

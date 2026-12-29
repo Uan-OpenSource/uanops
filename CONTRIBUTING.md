@@ -2,6 +2,8 @@
 
 Reports and ideas help the most now. **We cannot take code yet**, not even small fixes.
 
+UanOps is developed in a private repository, and each release is published here as one commit. Issues and ideas are read here.
+
 ## Why no code yet
 
 UanOps is free under the AGPL, version 3, and a commercial edition is planned as well. For that, whoever sends code has to agree that it can be used in both. The terms for this are not written yet. Until they are, please do not open pull requests: we would have to close them, however good they are.

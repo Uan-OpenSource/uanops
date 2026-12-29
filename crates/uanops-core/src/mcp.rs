@@ -49,7 +49,7 @@ struct Tool { name: &'static str, title: &'static str, says: &'static str, takes
 const WHICH: Param = Param { name: "project", kind: Kind::Text, needed: true, says: "The project's id, its name, or a folder in it" };
 const ANY: Param = Param { name: "project", kind: Kind::Text, needed: false, says: "Only this project: its id, its name, or a folder in it. All projects without it" };
 
-const TOOLS: [Tool; 10] = [
+const TOOLS: [Tool; 11] = [
     Tool { name: "list_projects", title: "Projects", run: list_projects,
         says: "All projects with their state: running or not, port, Git branch, uncommitted and unpushed work, and how many updates and vulnerabilities the last scan found.",
         takes: &[Param { name: "category", kind: Kind::Text, needed: false, says: "Only this category" }] },
@@ -77,6 +77,9 @@ const TOOLS: [Tool; 10] = [
     Tool { name: "find_package", title: "Who uses a package", run: find_package,
         says: "Which projects have a package, in which version, and whether they ask for it themselves or get it through another package.",
         takes: &[Param { name: "package", kind: Kind::Text, needed: true, says: "Its full name, such as @types/node" }, Param { name: "version", kind: Kind::Text, needed: false, says: "Only this exact version" }] },
+    Tool { name: "find_vulnerability", title: "Who has a vulnerability", run: find_vulnerability,
+        says: "Which projects are affected by a vulnerability, which have the package in a version that is not, and for which that is unknown. Only knows what the last scans found in any project.",
+        takes: &[Param { name: "id", kind: Kind::Text, needed: true, says: "Its CVE or GHSA number" }] },
     Tool { name: "list_activity", title: "Activity", run: list_activity,
         says: "What UanOps did and noticed, newest first: starts, crashes, updates, commits, scans.",
         takes: &[ANY, Param { name: "only_problems", kind: Kind::Flag, needed: false, says: "Only what failed or needs a look" }, Param { name: "limit", kind: Kind::Count(200), needed: false, says: "How many at most. 30 without it" }] },
@@ -325,7 +328,7 @@ fn get_project(d: &Desk, args: &Args, cancel: &Cancel) -> Told {
         }
         None => todo.push("It was never scanned, so updates and vulnerabilities are not known.".into()),
     }
-    let asks = crate::builds::waiting(&p);
+    let asks = crate::builds::waiting(&p, d.store.load_settings()?.rules.build_rule);
     if !asks.is_empty() {
         todo.push(format!("Install scripts of packages wait for the person's answer in UanOps, on the Packages tab: {}. Only the person can allow them.", asks.iter().map(|(n, b)| format!("{n} {} ({})", b.version, b.runs)).collect::<Vec<_>>().join(", ")));
     }
@@ -484,6 +487,20 @@ fn find_package(d: &Desk, args: &Args, _: &Cancel) -> Told {
     uses.retain(|u| args.text("version").is_none_or(|v| u.version.as_deref() == Some(v)));
     let rows: Vec<Value> = uses.iter().map(|u| tidy(json!({ "project": u.project, "version": u.version, "asks_for": u.range, "only_for_development": u.dev, "in_folders": u.members, "vulnerability": u.severity.map(Severity::word) }))).collect();
     let mut out = json!({ "package": name, "uses": rows, "note": "Without `asks_for`, it comes in through another package." });
+    if let Some(v) = crate::search::newest(scans.iter().map(|x| &x.1), name) {
+        out["newest_version"] = json!(v);
+    }
+    unscanned(&mut out, &scans, without);
+    Ok(out)
+}
+fn find_vulnerability(d: &Desk, args: &Args, _: &Cancel) -> Told {
+    let (scans, without) = d.scans(None)?;
+    let id = args.text("id").unwrap_or_default();
+    let all: Vec<(&str, Option<&Scan>)> = scans.iter().map(|(p, s)| (p.id.as_str(), Some(s))).chain(without.iter().map(|p| (p.as_str(), None))).collect();
+    let mut out = match crate::search::vulnerability(&all, id) {
+        Some(v) => json!({ "vulnerability": v }),
+        None => json!({ "vulnerability": null, "note": "No scan reports this number. That does not show that no project is affected." }),
+    };
     unscanned(&mut out, &scans, without);
     Ok(out)
 }

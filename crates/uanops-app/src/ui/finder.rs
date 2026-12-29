@@ -42,6 +42,8 @@ enum What {
     /// A page of the manual.
     Help(&'static str),
     Tooltips,
+    /// Where a package is used, or a vulnerability is known.
+    Find(String),
     /// Something with one project, by id.
     Project(String, Do),
 }
@@ -140,6 +142,22 @@ fn fits(e: &Entry, query: &str) -> Option<u32> {
     }).sum()
 }
 
+/// Packages with these letters, or the vulnerability of this number. Below what can be opened or done, unless named exactly.
+fn places(s: &State, query: &str) -> Vec<(u32, Entry)> {
+    const MOST: usize = 8;
+    if s.source == Source::Sample || query.len() < 2 {
+        return Vec::new();
+    }
+    if uanops_core::search::is_id(query) {
+        let id = query.to_uppercase();
+        return vec![(5, Entry { title: format!("Which projects have {id}"), also: String::new(), what: What::Find(id) })];
+    }
+    let mut all: Vec<_> = s.used.iter().filter(|u| u.package.to_lowercase().contains(query)).collect();
+    // Used by most first, as they are; the exact name before all.
+    all.sort_by_key(|u| u.package != query);
+    all.into_iter().take(MOST).map(|u| (if u.package == query { 3 } else { 1 }, Entry { title: format!("Package {}, in {}", u.package, count(u.projects(false), "project", "projects")), also: String::new(), what: What::Find(u.package.clone()) })).collect()
+}
+
 /// Makes the list again if the query is no longer the one it was made for.
 pub fn sync(s: &mut State) {
     let query = s.finder.query.text.trim().to_lowercase();
@@ -147,6 +165,7 @@ pub fn sync(s: &mut State) {
         return;
     }
     let mut rows: Vec<(u32, Entry)> = everything(s).into_iter().filter_map(|e| Some((fits(&e, &query)?, e))).collect();
+    rows.extend(places(s, &query));
     if query.is_empty() {
         // Only the places to go and what concerns everything; the rest is found by typing.
         rows.retain(|(_, e)| !matches!(e.what, What::Help(_)) && !matches!(e.what, What::Project(_, d) if d != Do::Tab(0)));
@@ -195,6 +214,11 @@ fn run(s: &mut State, n: usize) {
         What::Page(i) => {
             s.page = i;
             if i == 1 { s.only = None; }
+        }
+        What::Find(text) => {
+            s.page = DEPENDENCIES;
+            s.deps = deps::Deps { show: deps::EVERYTHING, package: s.used.iter().find(|u| u.package == text).map(|u| u.package.clone()), ..Default::default() };
+            s.deps.find.text = text;
         }
         What::Help(file) => help::open(s, file),
         What::Tooltips => s.explain = !s.explain,

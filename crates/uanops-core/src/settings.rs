@@ -189,6 +189,8 @@ pub enum Change {
     Strict(bool),
     /// Whether nothing is pushed over a find of Gitleaks, whatever anyone says.
     Block(bool),
+    /// What becomes of install scripts nobody gave an answer about.
+    Builds(crate::builds::Rule),
     Ports(Ranges),
     Light(bool),
     /// Its address; empty for none.
@@ -237,6 +239,7 @@ impl Settings {
             Change::Encoded(on) => self.rules.encoded = *on,
             Change::Strict(on) => self.rules.strict = *on,
             Change::Block(on) => self.rules.block = *on,
+            Change::Builds(r) => self.rules.build_rule = *r,
             Change::Ports(all) if all.iter().any(|(from, to)| *from < 1024 || from > to) => return Err(RANGE.into()),
             Change::Ports(all) => self.ports = all.clone(),
             Change::Light(on) => self.light = *on,
@@ -295,7 +298,7 @@ pub fn listed(text: &str) -> BTreeSet<String> {
 }
 
 /// The names commands use, with what each can be.
-pub const NAMES: [(&str, &str); 27] = [
+pub const NAMES: [(&str, &str); 28] = [
     ("status-check", "10s, 30s, 1m or 5m between looks at ports and git"),
     ("reuse-scans", "1h, 6h or 24h that a scan is good for"),
     ("scan-every", "never, 6h or 24h between scans UanOps makes by itself; see `schedule`"),
@@ -318,6 +321,7 @@ pub const NAMES: [(&str, &str); 27] = [
     ("gitleaks-encoded", "on or off, for looking inside encoded text such as Base64"),
     ("gitleaks-strict", "on or off, for also reporting lines marked `gitleaks:allow`"),
     ("gitleaks-block", "on or off, for never pushing with a finding; needs `gitleaks`"),
+    ("install-scripts", "ask, manager or never: whether packages may run a command when they are installed; `manager` does as your package manager would"),
     ("theme", "dark or light"),
     ("webhook", "off, or the address alerts are sent to; `-` reads it from standard input"),
     ("alert-crashes", "on or off, for a server that ended by itself or did not start"),
@@ -353,6 +357,7 @@ impl Change {
             "gitleaks-encoded" => Change::Encoded(on()?),
             "gitleaks-strict" => Change::Strict(on()?),
             "gitleaks-block" => Change::Block(on()?),
+            "install-scripts" => Change::Builds(crate::builds::Rule::from_id(value).ok_or_else(bad)?),
             "ports" => Change::Ports(if value == "off" { Ranges::new() } else { ranges(value)? }),
             "webhook" => Change::Webhook(if value == "off" { String::new() } else { value.trim().into() }),
             "alert-crashes" => Change::AlertCrashes(on()?),
@@ -391,6 +396,7 @@ impl Change {
             Change::Encoded(x) => return Some((Area::Security, format!("Turned looking inside encoded text {}", on(*x)))),
             Change::Strict(x) => return Some((Area::Security, format!("Turned reporting lines marked as allowed {}", on(*x)))),
             Change::Block(x) => return Some((Area::Security, format!("Turned never pushing with a finding {}", on(*x)))),
+            Change::Builds(r) => return Some((Area::Security, format!("Set install scripts to {}", r.name()))),
             Change::Ports(all) if all.is_empty() => "Set new projects to get the next free port".into(),
             Change::Ports(all) => format!("Set the ports for new projects to {}", span(all)),
             Change::Webhook(u) if u.is_empty() => "Removed the webhook".into(),

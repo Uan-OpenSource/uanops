@@ -3,11 +3,11 @@ use crate::events::{Area, How, note, told};
 use crate::host::{Host, ServiceState};
 use crate::hosts::Hosts;
 use crate::project;
-use crate::registry::{Imported, Project};
+use crate::registry::{HostId, Imported, Project, Registry, Waiting};
 use crate::status::{GRACE, dev_server, production_server};
 use crate::store::{Store, parse_registry};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -237,6 +237,10 @@ pub enum Setting {
     Autostart(bool),
     RestartOnCrash(bool),
     PullOnStart(bool),
+    /// Whether it may be on Vercel, so that a missing link is worth telling.
+    Vercel(bool),
+    /// What becomes of install scripts nobody gave an answer about. None goes by the setting for all projects.
+    Builds(Option<crate::builds::Rule>),
     Prepare(crate::registry::Prepare),
     HealthUrl(Option<String>),
     /// Leaves a package out of updates, or lets it back in.
@@ -295,6 +299,9 @@ pub fn set(store: &dyn Store, id: &str, what: &Setting) -> Result<(), String> {
         Setting::Autostart(x) => (Area::Projects, format!("Turned Start with UanOps {}", on(*x))),
         Setting::RestartOnCrash(x) => (Area::Projects, format!("Turned Restart after a crash {}", on(*x))),
         Setting::PullOnStart(x) => (Area::Projects, format!("Turned Pull before starting {}", on(*x))),
+        Setting::Vercel(true) => (Area::Projects, "Said that it may be on Vercel".into()),
+        Setting::Vercel(false) => (Area::Projects, "Said that it is not on Vercel".into()),
+        Setting::Builds(r) => (Area::Security, format!("Set install scripts to {}", r.map_or("the main setting", |r| r.name()))),
         Setting::Prepare(crate::registry::Prepare::Off) => (Area::Packages, "Turned prepared updates off".into()),
         Setting::Prepare(x) => (Area::Packages, format!("Set prepared updates to {}", x.name().to_lowercase())),
         Setting::HealthUrl(_) => (Area::Projects, "Changed the health check".into()),
@@ -317,6 +324,8 @@ pub fn set(store: &dyn Store, id: &str, what: &Setting) -> Result<(), String> {
             Setting::Autostart(on) => p.autostart = on,
             Setting::RestartOnCrash(on) => p.restart_on_crash = on,
             Setting::PullOnStart(on) => p.pull_on_start = on,
+            Setting::Vercel(on) => p.not_on_vercel = !on,
+            Setting::Builds(r) => p.build_rule = r,
             Setting::Prepare(x) => p.prepare = x,
             Setting::HealthUrl(u) => p.health_url = u,
             Setting::Hold(name, on) => { if on { p.holds.insert(name); } else { p.holds.remove(&name); } }
@@ -349,21 +358,59 @@ pub fn main_host<'a>(projects: impl IntoIterator<Item = &'a Project>) -> Option<
     n.into_iter().max_by_key(|(_, n)| *n).map(|(h, _)| h.clone())
 }
 
+/// Which imported projects may come in although their Git settings start programs.
+pub enum Trust<'a> {
+    Nobody,
+    /// Those that were shown, as long as they still start the same.
+    Shown(&'a [Waiting]),
+    /// Without looking.
+    All,
+}
+
+/// Adds what `take` puts into the list. Before anything else looks at a new project, its Git settings are checked: one
+/// that starts programs, or cannot be looked at, stays out.
+fn bring_in(hosts: &Hosts, store: &dyn Store, trust: &Trust, take: &dyn Fn(&mut Registry) -> Result<Imported, String>) -> Result<Imported, String> {
+    let mut trial = store.load_registry()?;
+    let ids = take(&mut trial)?.added;
+    let new: Vec<&Project> = ids.iter().filter_map(|id| trial.get(id)).collect();
+    let look = |p: &Project| {
+        let found = hosts.get(&p.host).and_then(|h| crate::trust::known_programs(h.as_ref(), &p.path));
+        let (starts, problem) = match found { Ok(s) => (s, None), Err(e) => (Vec::new(), Some(e)) };
+        let one = Waiting { id: p.id.clone(), name: p.name.clone(), path: p.path.clone(), starts, problem };
+        let fine = one.problem.is_none() && (one.starts.is_empty() || matches!(trust, Trust::Shown(all) if all.contains(&one)));
+        (!fine).then_some(one)
+    };
+    let waiting: Vec<Waiting> = if matches!(trust, Trust::All) { Vec::new() } else {
+        // A few at once: there can be dozens, on a machine that takes its time.
+        crate::status::parallel(&new, 6, |p| look(p)).into_iter().flatten().collect()
+    };
+    let fine: HashSet<&str> = ids.iter().map(String::as_str).filter(|id| !waiting.iter().any(|w| w.id == *id)).collect();
+    let gates = store.load_settings()?.new_gates;
+    let mut done = Imported::default();
+    store.change_registry(&mut |ours| {
+        done = take(ours)?;
+        ours.projects.retain(|p| fine.contains(p.id.as_str()) || !done.added.contains(&p.id));
+        done.added.retain(|id| fine.contains(id.as_str()));
+        ours.gate(&done.added, &gates);
+        Ok(())
+    })?;
+    done.waiting = waiting;
+    Ok(done)
+}
+
+/// Adds the projects in the settings file of the old HexOps.
+pub fn import_file(hosts: &Hosts, store: &dyn Store, text: &str, host: &HostId, trust: &Trust) -> Result<Imported, String> {
+    bring_in(hosts, store, trust, &|r| crate::registry::import(text, host, r))
+}
+
 /// Adds the projects registered with the UanOps inside a distro to this one.
-pub fn add_from_distro(hosts: &Hosts, store: &dyn Store, distro: &str) -> Result<Imported, String> {
+pub fn add_from_distro(hosts: &Hosts, store: &dyn Store, distro: &str, trust: &Trust) -> Result<Imported, String> {
     let host = hosts.distro(distro)?;
     let dir = host.hello().data_dir.clone().ok_or("the distro has no home folder")?;
     let path = format!("{dir}/registry.json");
     let text = host.read_file(&path).map_err(|e| format!("no UanOps projects found in {distro} ({e})"))?;
     let theirs = parse_registry(&text).map_err(|e| format!("{path} in {distro}: {e}"))?;
-    let mut done = Imported::default();
-    let gates = store.load_settings()?.new_gates;
-    store.change_registry(&mut |ours| {
-        done = ours.add_from_distro(distro, theirs.clone());
-        ours.gate(&done.added, &gates);
-        Ok(())
-    })?;
-    Ok(done)
+    bring_in(hosts, store, trust, &|r| Ok(r.add_from_distro(distro, theirs.clone())))
 }
 
 #[cfg(all(test, unix))]
@@ -512,5 +559,51 @@ mod tests {
             t.spawn(|| note_crashes(&d2, std::slice::from_ref(&p), &[Some(&y)]));
         });
         assert_eq!(look(&x), 2, "two windows note it once");
+    }
+
+    /// A repository whose filter leaves a mark as soon as Git looks at a changed file.
+    fn repository(path: &str, planted: bool) {
+        std::fs::create_dir_all(path).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(path).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        std::fs::write(format!("{path}/a.txt"), "one").unwrap();
+        std::fs::write(format!("{path}/.gitattributes"), "a.txt filter=mark\n").unwrap();
+        git(&["add", "."]);
+        if planted {
+            git(&["config", "filter.mark.clean", "touch ran; cat"]);
+            std::fs::write(format!("{path}/a.txt"), "two").unwrap();
+        }
+    }
+
+    #[test]
+    fn an_import_leaves_out_what_starts_programs_until_someone_agrees() {
+        let tmp = TempDir::new();
+        let at = |name: &str| format!("{}/{name}", tmp.0.display());
+        repository(&at("clean"), false);
+        repository(&at("planted"), true);
+        let one = |id: &str| serde_json::json!({ "id": id, "name": id, "path": at(id), "port": 3000, "category": "X", "scripts": {} });
+        let old = serde_json::json!({ "projects": [one("clean"), one("planted"), one("gone")] }).to_string();
+        let (hosts, store) = (Hosts::new(None), JsonStore::new(tmp.0.join("data")));
+        let take = |trust: &Trust| import_file(&hosts, &store, &old, &HostId::Local, trust).unwrap();
+        let ids = || store.load_registry().unwrap().projects.into_iter().map(|p| p.id).collect::<Vec<_>>();
+
+        let first = take(&Trust::Nobody);
+        assert_eq!((first.added, ids()), (vec!["clean".to_string()], vec!["clean".to_string()]));
+        let [planted, gone] = &first.waiting[..] else { panic!("{:?}", first.waiting) };
+        assert_eq!((planted.id.as_str(), &planted.starts[..], &planted.problem), ("planted", &["filter.mark.clean = touch ran; cat".to_string()][..], &None));
+        assert!(gone.id == "gone" && gone.starts.is_empty() && gone.problem.as_ref().unwrap().contains("no folder"), "{gone:?}");
+        assert!(!std::path::Path::new(&at("planted/ran")).exists(), "it ran before anyone agreed");
+
+        // Agreed to something else than what is there now.
+        let other = Waiting { starts: vec!["filter.mark.clean = cat".into()], ..planted.clone() };
+        assert_eq!(take(&Trust::Shown(&[other])).added, Vec::<String>::new());
+        // No answer is no yes, also when the person ticked it.
+        assert_eq!(take(&Trust::Shown(&[planted.clone(), gone.clone()])).added, ["planted"]);
+        assert_eq!(ids(), ["clean", "planted"]);
+        let last = take(&Trust::All);
+        assert_eq!((last.added, last.waiting), (vec!["gone".to_string()], vec![]));
+        // The mark does tell: this is what a look at the project does.
+        crate::status::read(&LocalHost::new(), &store.load_registry().unwrap().projects[1]).unwrap();
+        assert!(std::path::Path::new(&at("planted/ran")).exists(), "the test itself does not work");
     }
 }

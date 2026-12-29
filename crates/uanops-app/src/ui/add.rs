@@ -5,7 +5,7 @@ use super::live::count;
 use super::patch::checkbox;
 use crate::live::{add_from_distro, add_project, add_several, find_folder, get_ready};
 use uanops_core::add::{Found, Many, Ready};
-use uanops_core::registry::HostId;
+use uanops_core::registry::{HostId, Waiting};
 use rune::{FileDialogOptions, TextEdit, Tx, text_input};
 use std::collections::HashSet;
 
@@ -20,6 +20,8 @@ pub struct Form {
     /// Set instead when the folder holds several, with the paths of those to add.
     pub many: Option<Many>,
     pub ticks: HashSet<String>,
+    /// Projects of this distro that were not copied with its list, to agree to by id.
+    pub waiting: Option<(String, Vec<Waiting>)>,
     /// What the chosen machine has to offer, once asked.
     pub ready: Option<Ready>,
     /// It is being asked now.
@@ -74,7 +76,7 @@ pub(super) fn field(key: &'static str, label: &str, hint: &str, edit: &TextEdit,
             .w(0.0).grow(1.0).shrink().on_edit(get).on_submit(move |s: &mut State, _: &mut Tx| go(s))))
 }
 
-fn choice(key: String, label: &str, on: bool, p: &Pal) -> El {
+pub(super) fn choice(key: String, label: &str, on: bool, p: &Pal) -> El {
     lively(row().key(key).h(32.0).px(14.0).center().radius(6.0).fill(if on { p.tint } else { p.surface }).border(1.0, if on { p.text } else { edge(p) }))
         .focusable(true).role("radio").checked(on).label(label.to_string()).child(t(label, if on { STRONG } else { BODY }, p.text))
 }
@@ -97,6 +99,9 @@ fn browse(s: &mut State, tx: &mut Tx) {
 
 pub(super) fn view(s: &State, p: &Pal) -> El {
     let f = &s.add;
+    if let Some((distro, all)) = &f.waiting {
+        return page(waiting(s, distro, all, p), s, p);
+    }
     let first = s.apps.is_empty();
     let mut place = row().gap(8.0).child(choice("at-local".into(), "This computer", f.host == HostId::Local, p).on_press(|s: &mut State| at(s, HostId::Local)));
     for d in &s.distros {
@@ -144,7 +149,7 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
             let (d, busy) = (d.clone(), s.busy.contains_key(d));
             form = form.child(col().key("copy").pt(14.0).gap(10.0).items_start().border_sides([1.0, 0.0, 0.0, 0.0], p.line)
                 .child(body(format!("If you already use UanOps inside {d}, you can copy its project list instead."), p.muted).wrap())
-                .child(secondary("copy-list", if busy { "Copying" } else { "Copy project list" }, p).on_press(move |s: &mut State| add_from_distro(s, d.clone()))));
+                .child(secondary("copy-list", if busy { "Copying" } else { "Copy project list" }, p).on_press(move |s: &mut State| add_from_distro(s, d.clone(), Vec::new()))));
         }
         return page(form, s, p);
     };
@@ -199,6 +204,45 @@ fn packages(title: &str, about: &str, on: bool, p: &Pal) -> El {
     col().key("packages").gap(8.0).px(14.0).py(12.0).radius(6.0).border(1.0, edge(p))
         .child(t(title.to_string(), STRONG, p.text)).child(body(about.to_string(), p.muted).wrap())
         .child(row().gap(10.0).items_center().child(checkbox("trust-packages".into(), YES.into(), on.then_some(8.0), p).on_press(|s: &mut State| s.add.mine())).child(body(YES, p.text)))
+}
+
+/// What the list of a distro had, but nobody has agreed to yet.
+fn waiting(s: &State, distro: &str, all: &[Waiting], p: &Pal) -> El {
+    let (n, on) = (all.len(), s.add.ticks.len());
+    let mut out = col().key("waiting").w(640.0).gap(14.0)
+        .child(t(if n == 1 { "1 project is not added yet".to_string() } else { format!("{n} projects are not added yet") }, STRONG, p.text))
+        .child(body(format!("UanOps looks at the Git settings of each project before it adds it. The others in the list of {distro} are added."), p.muted).wrap());
+    for w in all {
+        let mut one = col().key(format!("wait-{}", w.id)).gap(8.0).px(14.0).py(12.0).radius(6.0).border(1.0, p.warn)
+            .child(t(w.name.clone(), STRONG, p.text)).child(t(w.path.clone(), SMALL, p.muted).wrap());
+        if let Some(e) = &w.problem {
+            one = one.child(body(format!("Its Git settings could not be checked: {e}"), p.warn).wrap()).child(body("Copy the list again when that is solved.", p.muted));
+        } else {
+            let (id, ticked) = (w.id.clone(), s.add.ticks.contains(&w.id));
+            one = one.child(body("Its Git settings name programs that run as soon as UanOps looks at it. That is normal if you set them up yourself.", p.text).wrap())
+                .children(w.starts.iter().map(|x| t(x.clone(), inter(12.5, 400.0), p.muted).wrap()))
+                .child(row().gap(10.0).items_center().child(checkbox(format!("trust-{}", w.id), format!("I trust the folder of {}", w.name), ticked.then_some(8.0), p)
+                    .on_press(move |s: &mut State| if !s.add.ticks.remove(&id) { s.add.ticks.insert(id.clone()); })).child(body("I trust this folder", p.text)));
+        }
+        out = out.child(one);
+    }
+    let mut end = row().gap(12.0);
+    if all.iter().any(|w| w.problem.is_none()) {
+        let label = match (s.busy.contains_key(distro), on) { (true, _) => "Adding".into(), (_, 0) => "Add projects".into(), _ => format!("Add {}", count(on, "project", "projects")) };
+        end = end.child(primary("add-waiting", &label).on_press(|s: &mut State| {
+            let Some((distro, all)) = s.add.waiting.clone() else { return };
+            let trusted: Vec<Waiting> = all.into_iter().filter(|w| s.add.ticks.contains(&w.id)).collect();
+            if trusted.is_empty() {
+                s.notice = Some("Tick the folders you trust first.".into());
+            } else {
+                add_from_distro(s, distro, trusted);
+            }
+        }));
+    }
+    out.child(end.child(secondary("leave-waiting", "Leave them out", p).on_press(|s: &mut State| {
+        (s.add.waiting, s.notice) = (None, None);
+        if !s.apps.is_empty() { s.page = 1; }
+    })))
 }
 
 fn at(s: &mut State, host: HostId) {

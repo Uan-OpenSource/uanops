@@ -80,6 +80,6 @@ tools/next-version.sh           # counts on; commit what it changes
 tools/package.sh [folder]       # builds that commit and tags it, such as v0.1.18
 ```
 
-The second one makes the installer and the zip for Windows, the `.deb`, the `.rpm` and the archive for Linux, the source and `SHA256SUMS` from the last commit, by default in `out/packages`. It publishes nothing, and refuses a number that an earlier build has. Both programs are built from the source archive, which leaves out the working notes named in `.gitattributes`. The script needs a Git repository, so it does not run from that archive; the commands above do. The licences of everything inside are collected by `tools/notices.py`, which stops when one is missing.
+The second one makes the installer and the zip for Windows, the `.deb`, the `.rpm` and the archive for Linux, the source and their checksums from the last commit, by default in `out/packages`. It publishes nothing, and refuses a number that an earlier build has. Both programs are built from the source archive, which leaves out the working notes named in `.gitattributes`. The script needs a Git repository, so it does not run from that archive; the commands above do. The licences of everything inside are collected by `tools/notices.py`, which stops when one is missing.
 
 How it is tested is in [testing.md](testing.md), and how a version is released in [releasing.md](releasing.md).

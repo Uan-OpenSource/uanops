@@ -77,6 +77,8 @@ pub struct Rules {
     pub strict: bool,
     /// What Gitleaks found can not be let through.
     pub block: bool,
+    /// What becomes of install scripts nobody gave an answer about, unless a project has a rule of its own.
+    pub build_rule: crate::builds::Rule,
     /// Answers about the install scripts of packages that hold for all projects.
     #[serde(skip_serializing_if = "crate::builds::Builds::is_empty")]
     pub builds: crate::builds::Builds,

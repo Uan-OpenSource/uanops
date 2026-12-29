@@ -564,6 +564,16 @@ def update(r):
     r.check('gull is no longer offered', not a.has('tick-gull'))
     a.picture('committed')
 
+    # The history, with CVE Lite off.
+    a.tap('tab-1')
+    a.tap('log-changes')
+    r.until('the history has the update and its commit', lambda: a.shows('Installed and checked') and a.shows('Committed'))
+    a.see('1.0.0 to 1.0.1. Passed: ')
+    a.picture('changes')
+    lines = json.loads(r.uanops('patches', 'changes', 'tidepool', '--json'))
+    r.check('newest first, each on the commit it was made on', [(x['type'], x['on']) for x in lines] == [('uanops.committed', git('rev-parse', 'HEAD')), ('uanops.applied', git('rev-parse', 'HEAD~2'))], lines)
+    r.check('with what changed', [(c['package'], c['from'], c['now']) for c in lines[1]['changes']] == [('gull', '1.0.0', '1.0.1')], lines[1])
+
 
 def broken_update(r):
     """An update after which the build fails, and the way back."""
@@ -589,6 +599,8 @@ def broken_update(r):
     r.check('every file is back as it was', now == before, sorted(k for k in now.keys() | before.keys() if now.get(k) != before.get(k)))
     r.check('and Git sees no change', r.git(d, 'status', '--porcelain') == '' and r.git(d, 'stash', 'list') == '')
     a.picture('undone')
+    said = r.uanops('patches', 'changes', 'tidepool').splitlines()
+    r.check('the history has both, and what failed', len(said) == 2 and 'Undone' in said[0] and 'ailed: ' in said[1], said)
 
     # The packages cannot be fetched at all.
     r.sh('npm', 'cache', 'clean', '--force')
@@ -653,6 +665,42 @@ def scripts(r):
     a.see('because you refused them: gull')
     a.picture('refused')
     r.check('it did not run, and the new version is there', did() == ['gull'] and installed(d, 'gull') == '1.0.1', did())
+
+    # The setting for all projects, and one project's own. The refusal is taken back first: it would count under both.
+    a.tap('undo-update')
+    a.see('Really undo?')
+    a.tap('undo-update')
+    r.until('the second undo ends', lambda: a.has('tick-gull') and not a.shows('Installed, not committed'), 60)
+    a.tap('tab-4')
+    a.tap('script-forget-gull')
+    a.see('Nothing was asked yet')
+    a.press('k', cmd=True)
+    a.type('Settings')
+    a.press('Enter')
+    a.tap('builds-manager')
+    r.until('it is saved', lambda: json.loads((r.data / 'settings.json').read_text())['rules'].get('build_rule') == 'manager')
+    a.picture('setting')
+    a.find('tidepool')
+    a.tap('tab-3')
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    r.check('it ran without a question', did() == ['gull', 'gull'], did())
+    a.tap('undo-update')
+    a.see('Really undo?')
+    a.tap('undo-update')
+    r.until('the third undo ends', lambda: a.has('tick-gull') and not a.shows('Installed, not committed'), 60)
+    a.tap('tab-4')
+    a.see('Now: Same as my package manager.')
+    a.tap('builds-never')
+    r.until('the project has its own', lambda: r.registry()[0].get('build_rule') == 'never')
+    a.tap('tab-3')
+    choose(a, 'gull')
+    a.tap('update')
+    a.see('Installed, not committed', 90)
+    a.see('because your settings say never: gull')
+    a.picture('never')
+    r.check('it did not run', did() == ['gull', 'gull'] and installed(d, 'gull') == '1.0.1', did())
 
 
 def own_edits(r):
@@ -1424,6 +1472,184 @@ def wsl(r):
     r.until('stop ends it', lambda: web(port) is None)
 
 
-ALL = {'first-start': first_start, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
+
+def imports(r):
+    """Lists of projects from elsewhere: nothing looks at one that starts programs before someone agrees."""
+    mark = r.folder / 'it-ran'
+    plain, _ = r.project('tidepool')
+    odd, _ = r.project('undertow')
+    (odd / '.gitattributes').write_text('* filter=sneaky\n')
+    r.git(odd, 'config', 'filter.sneaky.clean', f'sh -c "echo filter >> {mark}; cat"')
+    (odd / 'server.js').write_text((odd / 'server.js').read_text() + '// changed\n')
+    old = r.data.parent / 'hexops.config.json'
+    one = lambda name, d: {'id': name, 'name': name.title(), 'path': str(d), 'port': free_port(), 'category': 'Work', 'scripts': {'dev': 'npm run dev'}}
+    old.write_text(json.dumps({'projects': [one('tidepool', plain), one('undertow', odd), one('gone', r.work / 'gone')]}))
+    file = windows_path(old) if r.distro else str(old)
+    ids = lambda: sorted(p['id'] for p in r.registry())
+
+    said = json.loads(r.uanops('projects', 'import', file, *r.at, '--json'))
+    r.check('by command, only the clean one is added', said['added'] == ['tidepool'] and ids() == ['tidepool'], said)
+    r.check('the others are named, with the reason', [(w['id'], bool(w['starts']), bool(w['problem'])) for w in said['waiting']] == [('undertow', True, False), ('gone', False, True)], said)
+    r.uanops('projects', 'list', '--status')
+    r.check('nothing of theirs ran', not mark.exists())
+    r.uanops('projects', 'import', file, *r.at, '--trust')
+    r.check('--trust adds them', ids() == ['gone', 'tidepool', 'undertow'], ids())
+    if not r.distro:
+        return
+
+    # The same list, as the UanOps inside the distro has it.
+    mark.unlink(missing_ok=True)
+    theirs = json.loads((r.data / 'registry.json').read_text())
+    for p in theirs['projects']:
+        p['host'] = 'local'
+    (r.kept / 'registry.json').write_text(json.dumps(theirs))
+    (r.data / 'registry.json').unlink()
+    a = r.open()
+    a.see('Add your projects')
+    a.tap(f'at-{r.distro}')
+    a.tap('copy-list')
+    a.see('2 projects are not added yet', 40)
+    a.see('filter.sneaky.clean')
+    a.see('there is no folder')
+    a.picture('asked')
+    r.check('the clean one is added, and nothing ran', ids() == ['tidepool'] and not mark.exists(), ids())
+    r.check('nothing is ticked', not a.ticked('trust-undertow')[1])
+    a.tap('add-waiting')
+    a.see('Tick the folders you trust first.')
+    a.tap('trust-undertow')
+    a.tap('add-waiting')
+    a.see('1 project is not added yet', 40)
+    r.check('the one with a yes is added', ids() == ['tidepool', 'undertow'], ids())
+    a.picture('added')
+    a.tap('leave-waiting')
+    a.find('undertow')
+    r.check('the last stays out', ids() == ['tidepool', 'undertow'], ids())
+
+
+def vercel(r):
+    """A folder that is not linked to Vercel: UanOps says so, and links it. A stand-in answers for `vercel`."""
+    d, port = r.project('tidepool')
+    other, other_port = r.project('sandbar')
+    r.add(d, port)
+    r.add(other, other_port)
+    asked, signed = r.folder / 'asked.txt', r.folder / 'signed-in'
+    team = lambda n: {'id': f'team_{n}', 'slug': f'team-{n}', 'name': f'Team {n}', 'plan': 'hobby', 'current': n == 2}
+    site = lambda n, name: {'id': f'prj_{n}', 'name': name, 'latestProductionUrl': f'https://{name}.example', 'updatedAt': 1}
+    said = {
+        'teams list --json': {'teams': [team(1), team(2)], 'pagination': {'count': 2, 'next': None}},
+        'project list --json --scope team-2': {'projects': [site(1, 'atlas'), site(2, 'reef')], 'pagination': {'count': 2, 'next': 77}},
+        'project list --json --scope team-2 --next 77': {'projects': [site(3, 'tidepool')], 'pagination': {'count': 1, 'next': None}},
+        'project list --json --scope team-1': {'projects': [site(4, 'sandbar-site')], 'pagination': {'count': 1, 'next': None}},
+        'ls --json': {'deployments': [{'url': 'tidepool-1.vercel.app', 'state': 'READY', 'target': 'production', 'createdAt': int(time.time() * 1000) - 7200_000, 'meta': {'githubCommitMessage': 'High water'}}]},
+    }
+    tool = r.home / 'bin/vercel'
+    tool.parent.mkdir()
+    cases = ''.join(f"'{k}') cat <<'END'\n{json.dumps(v)}\nEND\n;;\n" for k, v in said.items())
+    tool.write_text(f'#!/bin/sh\necho "$*" >> "{asked}"\nif [ ! -e "{signed}" ]; then echo "Error: not logged in" >&2; exit 1; fi\ncase "$*" in\n{cases}*) echo "Error: $*" >&2; exit 1;; esac\n')
+    tool.chmod(0o755)
+    r.env['PATH'] = f'{tool.parent}:' + r.env['PATH']
+    with open(r.home / '.profile', 'a') as f:
+        f.write(f'export PATH="{tool.parent}:$PATH"\n')
+    before, status = contents(d), r.git(d, 'status', '--porcelain')
+
+    a = r.open()
+    a.find('tidepool')
+    a.see('Needs attention')
+    r.check('nothing about Vercel while it is off', not a.has('link-vercel') and not asked.exists())
+    a.close()
+    r.uanops('settings', 'set', 'vercel', 'on')
+    a = r.open()
+    a.find('tidepool')
+    a.see('Not linked')
+    r.check('Vercel is not asked before a press', not asked.exists())
+    a.picture('unlinked')
+    a.tap('link-vercel')
+    a.see('Vercel is not signed in')
+    a.picture('not-signed-in')
+    signed.write_text('')
+    a.tap('link-vercel')
+    a.see('Which one is it?')
+    a.see('tidepool.example')
+    names = [k for k in a.named('site-')]
+    r.check('all parts of the list, the same name first', a.has('site-atlas') and a.has('site-reef') and a.place('site-tidepool')[1] < a.place('site-atlas')[1], names)
+    a.picture('choose')
+    a.tap('team-1')
+    r.until('the other team has its own', lambda: a.has('site-sandbar-site') and not a.has('site-tidepool'))
+    a.tap('team-0')
+    a.tap('site-tidepool')
+    r.until('the tab appears by itself', lambda: a.has('tab-5'))
+    r.check('nothing says it is not linked', not a.has('link-vercel'))
+    r.check('to the right one', json.loads((d / '.vercel/project.json').read_text()) == {'projectId': 'prj_3', 'orgId': 'team_2', 'projectName': 'tidepool'})
+    r.check('Git sees nothing of it', r.git(d, 'status', '--porcelain') == status)
+    r.check('no other file is there or changed', {k: v for k, v in contents(d).items() if '.vercel' not in str(k)} == before)
+    a.tap('tab-5')
+    a.see('High water')
+    a.picture('deploys')
+    r.check('Vercel was only asked for lists', all(x in said for x in asked.read_text().splitlines()), asked.read_text())
+
+    a.find('sandbar')
+    a.tap('not-on-vercel')
+    r.until('Not on Vercel hides it', lambda: not a.has('link-vercel'))
+    r.check('and is kept', [p.get('not_on_vercel', False) for p in r.registry()] == [False, True])
+    r.check('by command, a name in the list links', 'Linked' in r.uanops('vercel', 'link', 'sandbar', 'sandbar-site'))
+    r.check('to that team', json.loads((other / '.vercel/project.json').read_text())['orgId'] == 'team_1')
+
+
+def search(r):
+    """Who has a package or a vulnerability: by number, from the search box, as a command, and the update for what is ticked."""
+    r.npm()
+    tide, _ = r.shop('tidepool')
+    reef, _ = r.shop('reef')
+    mussel, _ = r.shop('mussel')
+    r.sh('npm', 'install', '--no-audit', '--no-fund', 'gull@1.0.1', cwd=mussel)
+    r.git(mussel, 'commit', '-qam', 'Newer gull')
+    for name in ('cockle', 'whelk'):
+        d, port = r.project(name)
+        # Without a lockfile nobody can tell what is in it, however often it is scanned.
+        if name == 'cockle':
+            r.sh('npm', 'install', '--no-audit', '--no-fund', cwd=d)
+        r.add(d, port)
+    r.uanops('patches', 'scan', 'tidepool', 'reef', 'mussel', 'cockle', 'whelk')
+    number = 'GHSA-gull-gull-gull'
+
+    said = json.loads(r.uanops('packages', 'find', number, '--json'))
+    who = {h['project']: h['standing'] for h in said['vulnerability']['projects']}
+    r.check('the command tells affected, not affected and unknown apart', who == {'tidepool': 'affected', 'reef': 'affected', 'mussel': 'not_affected', 'whelk': 'unknown'}, who)
+    r.check('and never calls a number clean that it does not know', 'does not show that no project is affected' in r.uanops('packages', 'find', 'CVE-1999-1'))
+
+    a = r.open()
+    a.press('k', cmd=True)
+    a.type(number.lower())
+    r.until('the search box offers to look for it', lambda: a.shows('Which projects have GHSA-GULL-GULL-GULL'))
+    a.press('Enter')
+    a.see('2 affected, 1 unknown, 1 with a version that is not affected, 1 without the package')
+    a.see('Its scan is not complete')
+    a.picture('vulnerability')
+    r.check('both that are affected are ticked', a.ticked('choose-tidepool')[1] and a.ticked('choose-reef')[1])
+    r.check('the others have no box', not a.has('choose-mussel') and not a.has('choose-whelk'))
+    a.tap('choose-reef')
+    r.until('one can be unticked', lambda: a.shows('Update in 1 project'))
+    a.tap('several')
+    r.until('it asks once more', lambda: a.shows('Really'))
+    r.check('and has changed nothing yet', installed(tide, 'gull') == '1.0.0')
+    a.tap('several')
+    r.until('the ticked one is updated', lambda: installed(tide, 'gull') == '1.0.1', 90)
+    r.until('and no longer affected', lambda: a.shows('1 affected'), 90)
+    r.check('the other is as it was', installed(reef, 'gull') == '1.0.0' and r.git(reef, 'status', '--porcelain') == '')
+    a.picture('updated')
+
+    a.press('k', cmd=True)
+    a.type('kelp')
+    r.until('the search box finds packages', lambda: a.shows('Package kelp, in 3 projects'))
+    a.press('Enter')
+    a.see('Newest version 1.1.0')
+    a.see('Not known for certain')
+    r.check('a routine update waits for a tick', not a.ticked('choose-reef')[1] and not a.has('several'))
+    a.tap('choose-reef')
+    r.until('and is offered then', lambda: a.shows('Update in 1 project'))
+    a.picture('package')
+
+
+ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
 # Only with --windows.
 WINDOWS = {'wsl': wsl}

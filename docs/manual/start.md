@@ -10,6 +10,8 @@ UanOps keeps all your Node.js projects in one place. It starts and stops them, f
 
 A folder with several projects in it works too. UanOps lists what it finds and you tick the ones you want.
 
+If you already use UanOps inside a WSL distro, choose that distro and press **Copy project list**. Projects whose Git settings start programs are not added with the others: UanOps shows those settings, and you tick the folders you trust. One whose folder is gone or does not answer stays out, and you can copy the list again later.
+
 ## The first scan
 
 Scans and checks run tools that are in the folder, so only add projects you trust. If a folder's Git settings start programs of their own, UanOps shows them and asks first. That is normal for settings you made yourself, but a folder from someone else can bring them along to run its code. In a list of projects, such a folder starts unticked.

@@ -332,7 +332,7 @@ fn foot(tab: &Tab, p: &Pal) -> El {
                 if let Some(x) = s.terminal.session() { x.to_end() }
                 (s.terminal.stale, s.terminal.focus) = (true, true);
             })),
-        _ => t("Ctrl+Shift+C copies, Ctrl+V pastes, Ctrl+Shift+K opens search", SMALL, p.muted),
+        _ => t(tips::keys("Ctrl+Shift+C copies, Ctrl+V pastes, Ctrl+Shift+K opens search", "⇧⌘C copies, ⌘V pastes, ⇧⌘K opens search"), SMALL, p.muted),
     };
     out.child(t(format!("{} on {}", tab.path, place(&tab.host)), SMALL, p.muted).w(0.0).grow(1.0).shrink().truncate()).child(end)
 }

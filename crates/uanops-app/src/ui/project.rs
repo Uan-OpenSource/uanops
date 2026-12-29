@@ -23,7 +23,7 @@ pub const TABS: [(usize, &str); 8] = [(0, "Overview"), (OUTPUT, "Logs"), (GIT, "
 
 /// What the Logs tab shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Log { Server, Activity, Update }
+pub enum Log { Server, Activity, Changes, Update }
 /// The chosen one. Until one is chosen, an update that is being made comes first.
 pub fn log_shown(s: &State, id: &str) -> Log {
     s.open.log.unwrap_or(if s.patching.now.contains_key(id) { Log::Update } else { Log::Server })
@@ -221,7 +221,7 @@ fn overview(s: &State, i: usize, d: &Details, p: &Pal) -> El {
     }
     let words = (!d.description.is_empty()).then(|| col().px(14.0).pb(8.0).child(body(d.description.clone(), p.muted).w(310.0).wrap()));
     let left = col().gap(12.0).child(todo).child(output(s, x, &x.id, "", p).h(260.0)).children(d.git.as_ref().map(|g| commits(s, g, 5, p)));
-    let side = col().gap(12.0).child(panel("About", "", p).children(words).child(col().px(14.0).pb(8.0).child(facts(p, info)).child(about(s, x, p)))).child(scripts).child(upkeep);
+    let side = col().gap(12.0).children(deploys::unlinked(s, i, p)).child(panel("About", "", p).children(words).child(col().px(14.0).pb(8.0).child(facts(p, info)).child(about(s, x, p)))).child(scripts).child(upkeep);
     parts(left, side)
 }
 
@@ -229,7 +229,7 @@ fn log(s: &State, x: &App, p: &Pal) -> El {
     let (shown, find) = (log_shown(s, &x.id), &s.open.find.text);
     let events = logs::of(s, &x.id, find);
     let mut kinds = row().gap(6.0);
-    for (k, key, label, n) in [(Log::Server, "log-server", "Server output", None), (Log::Activity, "log-activity", "Activity", Some(events.len())), (Log::Update, "log-update", "Last update", None)] {
+    for (k, key, label, n) in [(Log::Server, "log-server", "Server output", None), (Log::Activity, "log-activity", "Activity", Some(events.len())), (Log::Changes, "log-changes", "Changes", s.open.record.as_ref().and_then(|r| r.as_ref().ok()).map(|r| r.iter().filter(|e| e.change).count())), (Log::Update, "log-update", "Last update", None)] {
         kinds = kinds.child(tip(choice(key.into(), label, n, shown == k, p).on_press(move |s: &mut State| s.open.log = Some(k)), key));
     }
     let bar = row().flex_wrap().gap(12.0).items_center().child(kinds.grow(1.0)).child(search("find-output", "Find in logs", "Find", &s.open.find, |s| &mut s.open.find, p));
@@ -238,6 +238,7 @@ fn log(s: &State, x: &App, p: &Pal) -> El {
         Log::Server => output(s, x, &x.id, find, p),
         Log::Update => output(s, x, &of_update, find, p),
         Log::Activity => logs::activity(s, &events, 0, false, p),
+        Log::Changes => safety::record(s, None, find, p),
     }.grow(1.0))
 }
 
