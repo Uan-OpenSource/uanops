@@ -92,6 +92,7 @@ tar -C "$work/l" --sort=name --owner=0 --group=0 --numeric-owner -cf - "$name-li
 gzip -9n < "$work/source.tar" > "$out/$name-source.tar.gz"
 cp "$work/$name-windows-x64-setup.exe" "$work/made/$name-linux-x64.deb" "$work/made/$name-linux-x64.rpm" "$out/"
 "$repo/tools/checksums.sh" "$out" > /dev/null
+cd "$repo"
 [ -n "${tagged:-}" ] || git tag -a "v$version" -m "UanOps $version" "$commit"
 echo "UanOps $version from $commit:"
 ls -l "$out"

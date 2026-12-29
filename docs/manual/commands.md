@@ -28,6 +28,7 @@ uanops tools run cve-lite <project>
 uanops patches apply <project>
 uanops patches commit <project>
 uanops patches undo <project>
+uanops patches changes <project>
 uanops patches overrides <project>
 uanops patches lint <project>
 uanops patches scripts <project>
@@ -37,11 +38,25 @@ uanops tools updates
 uanops tools update cve-lite
 uanops tools database update
 uanops tools report <project> html > report.html
+uanops packages find <package or CVE number>
 ```
 
 `patches commit-all` commits every finished update, and `patches overrides` fixes the overrides that can be fixed without you choosing something. `patches lint` sets up Biome where the lint script cannot run. They only show what they would do until you add `--yes`. `patches scripts` lists the install scripts that wait for an answer or have one. Add `--allow`, `--refuse` or `--forget` and the package, and `--all-projects` if it holds everywhere. `tools run gitleaks` looks for secrets in the commits that are not pushed yet, and with `--all` in every commit. `tools database` says how old CVE Lite's own database is; add `--host wsl:<distro>` for projects in WSL. `tools report` also writes `sarif`, `cyclonedx` and `spdx`.
 
+`patches changes` lists what was changed in a project, newest first. `packages find` says which projects use a package or are affected by a vulnerability, as of their last scans.
+
+`settings set install-scripts` with `ask`, `manager` or `never` decides whether packages may run a command when they are installed. `projects set <project> install-scripts` does the same for one project, and `main` has it follow the setting for all. See [Updates](updates.md).
+
 `projects set <project> hold <package>` leaves a package out of updates, and `release` instead of `hold` takes it back in.
+
+## Vercel
+
+```
+uanops vercel link <project>
+uanops vercel link <project> <project on Vercel>
+```
+
+The first lists your projects on Vercel, the second links the folder to one of them. See [Deploying](deploying.md).
 
 ## What is missing
 
