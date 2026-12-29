@@ -45,13 +45,17 @@ pub struct Settings {
     pub rules: Rules,
     /// Where new projects get their port from. Empty for the next free one above the others.
     pub ports: Ranges,
+    /// The folder backups go into unless another is chosen for one. Empty until there is one.
+    pub backups: String,
+    /// Whether a backup is a `.zip` instead of a `.tar.gz`.
+    pub zip: bool,
     pub light: bool,
     pub webhook: Webhook,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { status_secs: 30, reuse_hours: 1, scan_hours: 0, hour: 6, ports: Ranges::new(), background: false, summary: false, editor: Editor::Code, terminal: Terminal::Inside, companions: BTreeSet::new(), vercel: false, gitleaks: false, off: BTreeSet::new(), new_gates: BTreeSet::new(), rules: Rules::default(), light: false, webhook: Webhook::default() }
+        Self { status_secs: 30, reuse_hours: 1, scan_hours: 0, hour: 6, ports: Ranges::new(), backups: String::new(), zip: false, background: false, summary: false, editor: Editor::Code, terminal: Terminal::Inside, companions: BTreeSet::new(), vercel: false, gitleaks: false, off: BTreeSet::new(), new_gates: BTreeSet::new(), rules: Rules::default(), light: false, webhook: Webhook::default() }
     }
 }
 
@@ -192,6 +196,8 @@ pub enum Change {
     /// What becomes of install scripts nobody gave an answer about.
     Builds(crate::builds::Rule),
     Ports(Ranges),
+    Backups(String),
+    Zip(bool),
     Light(bool),
     /// Its address; empty for none.
     Webhook(String),
@@ -242,6 +248,9 @@ impl Settings {
             Change::Builds(r) => self.rules.build_rule = *r,
             Change::Ports(all) if all.iter().any(|(from, to)| *from < 1024 || from > to) => return Err(RANGE.into()),
             Change::Ports(all) => self.ports = all.clone(),
+            Change::Backups(f) if !f.is_empty() && (f.len() > 2000 || f.contains(char::is_control) || !(f.starts_with(['/', '~', '\\']) || f.as_bytes().get(1) == Some(&b':'))) => return Err("a folder for backups is a whole path, such as C:\\Backups or /home/me/backups".into()),
+            Change::Backups(f) => self.backups = f.clone(),
+            Change::Zip(on) => self.zip = *on,
             Change::Light(on) => self.light = *on,
             Change::Webhook(u) if !u.is_empty() && (Webhook::host_of(u).is_none() || u.len() > 2000 || u.contains(|c: char| c.is_whitespace() || c.is_control())) =>
                 return Err("a webhook is a full address, starting with https://".into()),
@@ -298,12 +307,14 @@ pub fn listed(text: &str) -> BTreeSet<String> {
 }
 
 /// The names commands use, with what each can be.
-pub const NAMES: [(&str, &str); 28] = [
+pub const NAMES: [(&str, &str); 30] = [
     ("status-check", "10s, 30s, 1m or 5m between looks at ports and git"),
     ("reuse-scans", "1h, 6h or 24h that a scan is good for"),
     ("scan-every", "never, 6h or 24h between scans UanOps makes by itself; see `schedule`"),
     ("prepare-at", "2h, 6h, 12h or 20h: the hour from which updates are prepared and the summary is sent"),
     ("ports", "off, or ranges that new projects get their port from, such as 4100-4199, separated by commas"),
+    ("backups", "off, or the whole path of the folder that backups go into"),
+    ("backup-format", "tar.gz or zip"),
     ("editor", "code, cursor or devin-desktop"),
     ("terminal", "uanops, system or windows-terminal"),
     ("claude-desktop", "on or off, for opening projects in it"),
@@ -358,6 +369,8 @@ impl Change {
             "gitleaks-strict" => Change::Strict(on()?),
             "gitleaks-block" => Change::Block(on()?),
             "install-scripts" => Change::Builds(crate::builds::Rule::from_id(value).ok_or_else(bad)?),
+            "backups" => Change::Backups(if value == "off" { String::new() } else { value.trim().into() }),
+            "backup-format" => Change::Zip(match value { "zip" => true, "tar.gz" => false, _ => return Err(bad()) }),
             "ports" => Change::Ports(if value == "off" { Ranges::new() } else { ranges(value)? }),
             "webhook" => Change::Webhook(if value == "off" { String::new() } else { value.trim().into() }),
             "alert-crashes" => Change::AlertCrashes(on()?),
@@ -399,6 +412,9 @@ impl Change {
             Change::Builds(r) => return Some((Area::Security, format!("Set install scripts to {}", r.name()))),
             Change::Ports(all) if all.is_empty() => "Set new projects to get the next free port".into(),
             Change::Ports(all) => format!("Set the ports for new projects to {}", span(all)),
+            Change::Backups(f) if f.is_empty() => "Took out the folder for backups".into(),
+            Change::Backups(f) => format!("Set the folder for backups to {f}"),
+            Change::Zip(x) => format!("Set backups to be a {}", if *x { ".zip" } else { ".tar.gz" }),
             Change::Webhook(u) if u.is_empty() => "Removed the webhook".into(),
             Change::Webhook(u) => format!("Set the webhook to one at {}", Webhook::host_of(u).unwrap_or("?")),
             Change::AlertCrashes(x) => format!("Turned alerts about crashes {}", on(*x)),

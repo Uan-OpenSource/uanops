@@ -18,15 +18,33 @@ fn starts(key: &str) -> bool {
     }
 }
 
+/// What more to ask about when a folder comes from elsewhere: programs that Git starts for a commit or a merge, or in the
+/// person's own terminal, and what makes it work in another folder. In a folder of one's own all of this is common.
+fn starts_later(key: &str, value: &str) -> bool {
+    let (first, last) = (key.split('.').next().unwrap_or_default(), key.rsplit('.').next().unwrap_or_default());
+    match first {
+        "core" => ["core.hookspath", "core.worktree", "core.editor", "core.pager"].contains(&key)
+            || key == "core.fsmonitor" && !["true", "false", "1", "0", "yes", "no", "on", "off"].contains(&value.to_ascii_lowercase().as_str()),
+        "gpg" => last == "program" || last == "defaultkeycommand",
+        "merge" => last == "driver",
+        "mergetool" | "difftool" | "browser" | "man" => ["cmd", "path"].contains(&last),
+        "sequence" => last == "editor",
+        "pager" => true,
+        "alias" | "submodule" => value.trim_start().starts_with('!'),
+        "interactive" => last == "difffilter",
+        _ => false,
+    }
+}
+
 /// `git config --list --show-scope -z`: a scope, then the key and its value on a line each. Only what the folder itself says.
-fn named(out: &str) -> Vec<String> {
+fn named(out: &str, all: bool) -> Vec<String> {
     let mut found = Vec::new();
     let mut parts = out.split('\0');
     while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
         // What `git lfs install --local` writes.
         let usual = key.starts_with("filter.lfs.") && ["git-lfs clean -- %f", "git-lfs smudge -- %f", "git-lfs filter-process"].contains(&value);
-        if ["local", "worktree"].contains(&scope) && starts(&key.to_ascii_lowercase()) && !value.is_empty() && !usual {
+        if ["local", "worktree"].contains(&scope) && (starts(&key.to_ascii_lowercase()) || all && starts_later(&key.to_ascii_lowercase(), value)) && !value.is_empty() && !usual {
             found.push(format!("{key} = {value}"));
         }
     }
@@ -36,15 +54,34 @@ fn named(out: &str) -> Vec<String> {
 /// The settings of this folder's repository that start a program, as `name = program`. Empty when there is no repository.
 /// Reading the settings starts nothing.
 pub fn programs(host: &dyn Host, path: &str) -> Vec<String> {
-    look(host, path).0
+    look(host, path, false).0
 }
 
 /// As [`programs`], for a project nobody has looked at just now: a folder that is not there or does not answer is no clean one.
 pub fn known_programs(host: &dyn Host, path: &str) -> Result<Vec<String>, String> {
+    known(host, path, false)
+}
+/// As [`known_programs`], for a repository that was brought from elsewhere. Its hooks are in it too.
+pub fn brought(host: &dyn Host, path: &str) -> Result<Vec<String>, String> {
+    let mut out = known(host, path, true)?;
+    // Wherever Git looks for them here.
+    let argv = ["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"];
+    if let Ok(hooks) = crate::project::must(host, path, &argv, Duration::from_secs(20)) {
+        let hooks = hooks.trim_end_matches(['\r', '\n']).to_string();
+        if host.is_dir(&hooks)? {
+            let mut all: Vec<String> = ask(host, &Files::Names { path: hooks })?;
+            all.retain(|n| !n.ends_with(".sample"));
+            all.sort();
+            out.extend(all.into_iter().map(|n| format!("the Git hook {n}")));
+        }
+    }
+    Ok(out)
+}
+fn known(host: &dyn Host, path: &str, all: bool) -> Result<Vec<String>, String> {
     if !host.is_dir(path)? {
         return Err(format!("there is no folder {path}"));
     }
-    match look(host, path) {
+    match look(host, path, all) {
         // What was found is worth more than what could not be read.
         (found, Some(why)) if found.is_empty() => Err(why),
         (found, _) => Ok(found),
@@ -52,7 +89,7 @@ pub fn known_programs(host: &dyn Host, path: &str) -> Result<Vec<String>, String
 }
 
 /// What starts programs, and what kept it from looking everywhere.
-fn look(host: &dyn Host, path: &str) -> (Vec<String>, Option<String>) {
+fn look(host: &dyn Host, path: &str, all: bool) -> (Vec<String>, Option<String>) {
     let mut failed = None;
     let git = |argv: &[&str]| match host.run(&Run::new([&["git"], argv].concat())
         // Its messages are read below.
@@ -61,7 +98,7 @@ fn look(host: &dyn Host, path: &str) -> (Vec<String>, Option<String>) {
         Ok(o) => Err(format!("Git: {}", o.stderr.trim())),
         Err(e) => Err(e),
     };
-    let mut out = named(&git(&["config", "--list", "--show-scope", "-z"]).unwrap_or_else(|e| { failed = Some(e); String::new() }));
+    let mut out = named(&git(&["config", "--list", "--show-scope", "-z"]).unwrap_or_else(|e| { failed = Some(e); String::new() }), all);
     // `git status` looks into submodules, each with settings of its own.
     match git(&["rev-parse", "--path-format=absolute", "--git-path", "modules"]) {
         Ok(p) => {
@@ -83,8 +120,8 @@ fn look(host: &dyn Host, path: &str) -> (Vec<String>, Option<String>) {
                     continue;
                 }
                 left.push((format!("{dir}/modules"), depth + 1));
-                match git(&["config", "--file", &format!("{dir}/config"), "--list", "-z"]) {
-                    Ok(all) => out.extend(named(&all.split_terminator('\0').map(|e| format!("local\0{e}\0")).collect::<String>())),
+                match git(&["config", "--file", &format!("{dir}/config"), "--includes", "--list", "-z"]) {
+                    Ok(t) => out.extend(named(&t.split_terminator('\0').map(|e| format!("local\0{e}\0")).collect::<String>(), all)),
                     Err(e) => failed = Some(e),
                 }
             }

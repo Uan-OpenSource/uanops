@@ -10,6 +10,10 @@ description = "UanOps core: host abstraction, agent protocol, (later) scanners, 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# Backups: a plain .tar.gz or .zip that any system can open.
+flate2 = "1.1.11"
+tar = { version = "0.4.47", default-features = false }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

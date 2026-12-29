@@ -119,6 +119,9 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         form = form.child(col().key("where").gap(6.0).child(t("Where are they?", SMALL, p.muted)).child(place)
             .children(matches!(f.host, HostId::Wsl(_)).then(|| t("UanOps works there through a small helper program that it puts in your home folder.", SMALL, p.muted))));
     }
+    if let Some(r) = &s.backup.restore {
+        return page(form.child(super::backup::restoring(s, r, p)), s, p);
+    }
     let mut folder = col().key("folder").gap(8.0).child(row().gap(8.0).items_end()
         .child(field("path", "A project, or the folder your projects are in", hint, &f.path, |s| { s.add.forget(); &mut s.add.path }, find_folder, p).w(0.0).grow(1.0).shrink())
         .child(secondary("browse", "Browse", p).h(34.0).on_press(browse)));
@@ -151,6 +154,9 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
                 .child(body(format!("If you already use UanOps inside {d}, you can copy its project list instead."), p.muted).wrap())
                 .child(secondary("copy-list", if busy { "Copying" } else { "Copy project list" }, p).on_press(move |s: &mut State| add_from_distro(s, d.clone(), Vec::new()))));
         }
+        form = form.child(col().key("bring-back").pt(14.0).gap(10.0).items_start().border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+            .child(body("Do you have a backup that UanOps made of a project?", p.muted))
+            .child(secondary("restore", "Restore a backup", p).on_press(|s: &mut State| (s.backup.restore, s.add.problem) = (Some(Default::default()), None))));
         return page(form, s, p);
     };
     let note = match found.has_package {
@@ -246,8 +252,11 @@ fn waiting(s: &State, distro: &str, all: &[Waiting], p: &Pal) -> El {
 }
 
 fn at(s: &mut State, host: HostId) {
-    if s.add.busy.is_none() {
+    if s.add.busy.is_none() && s.backup.restore.as_ref().is_none_or(|r| r.busy.is_none() && r.asks.is_none()) {
         s.add = Form { host, ..Form::default() };
+        if let Some(r) = &mut s.backup.restore {
+            (r.about, r.problem) = (None, None);
+        }
         get_ready(s, false);
     }
 }

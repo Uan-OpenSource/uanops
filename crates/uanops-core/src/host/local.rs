@@ -305,6 +305,9 @@ impl Host for LocalHost {
     fn files(&self, what: &super::files::Files) -> Result<serde_json::Value, String> {
         self.do_files(what)
     }
+    fn pack(&self, what: &super::pack::Pack, cancel: &Cancel) -> Result<serde_json::Value, String> {
+        super::pack::pack(what, cancel)
+    }
     fn windows(&self) -> bool {
         cfg!(windows)
     }

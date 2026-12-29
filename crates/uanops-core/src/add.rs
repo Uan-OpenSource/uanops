@@ -230,6 +230,10 @@ impl Ports {
     }
 }
 
+pub(crate) fn free_port(r: &Registry, ranges: &Ranges) -> u16 {
+    Ports::of(r, ranges).next()
+}
+
 fn folder(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or_default()
 }
@@ -432,7 +436,7 @@ pub fn remove(store: &dyn Store, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn insert(r: &mut Registry, new: &New) -> Result<String, String> {
+pub(crate) fn insert(r: &mut Registry, new: &New) -> Result<String, String> {
     let c = check(r, new, None)?;
     if let Some(p) = r.projects.iter().find(|p| p.host == new.host && same(&new.host, &p.path, &new.path)) {
         return Err(format!("That folder is already here, as {}.", p.name));

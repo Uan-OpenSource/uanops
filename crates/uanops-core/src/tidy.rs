@@ -144,6 +144,19 @@ fn folders(host: &dyn Host, p: &Project, kind: Kind, repo: bool) -> Result<(Vec<
     Ok((all, kb))
 }
 
+/// The folders of a project that can be made again, for a backup to leave out, and how large they are.
+pub(crate) fn spare(host: &dyn Host, p: &Project, repo: bool) -> Result<(Vec<String>, u64), String> {
+    let (mut all, mut kb) = folders(host, p, Kind::Build, repo)?;
+    // Without a lockfile a new install could give other versions.
+    if names(host, &p.path)?.iter().any(|n| LOCKS.contains(&n.as_str())) {
+        let (more, n) = folders(host, p, Kind::Packages, repo)?;
+        all.extend(more);
+        kb += n;
+    }
+    all.sort();
+    Ok((all, kb))
+}
+
 /// Why nothing of a project can go now. `name` is empty for the project itself, and otherwise one in it or around it, which
 /// can use the same folders.
 fn in_use(store: &dyn Store, p: &Project, s: &Result<Status, String>, name: &str) -> Result<Option<String>, String> {
@@ -385,6 +398,20 @@ fn remove_unseen(hosts: &Hosts, store: &dyn Store, thing: &Thing, cancel: &Cance
         files::remove_in(host, &p.path, f)?;
     }
     Ok((now.kb.unwrap_or(0), String::new()))
+}
+
+/// What of one project can be made again. [`remove`] looks again whether it can go.
+pub fn of(hosts: &Hosts, id: &str, store: &dyn Store) -> Result<Vec<Thing>, String> {
+    let p = store.load_registry()?.get(id).cloned().ok_or(format!("no project `{id}`"))?;
+    let host = hosts.get(&p.host)?;
+    let s = status::read_all(hosts, &Registry { categories: Vec::new(), projects: vec![p.clone()] }).into_iter().next().ok_or("its state could not be read")??;
+    let mut all = Vec::new();
+    for kind in [Kind::Build, Kind::Packages] {
+        all.extend(project(host.as_ref(), &p, &s, None, Some(kind))?.things);
+    }
+    // Those that cannot be made again as they are, whatever else is going on.
+    all.retain(|t| t.blocked.is_none());
+    Ok(all)
 }
 
 fn locks<'a>(store: &dyn Store, all: impl Iterator<Item = &'a Project>) -> Result<Vec<Lock>, String> {

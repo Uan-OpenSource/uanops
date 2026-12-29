@@ -10,6 +10,7 @@ pub fn program() -> Result<std::path::PathBuf, String> {
 }
 
 pub mod add;
+pub mod backup;
 pub mod agent;
 pub mod browser;
 pub mod builds;
@@ -61,5 +62,5 @@ pub const EDITION: &str = "UanOps CE";
 pub(crate) const FORMER_NAME: &str = "HexOps";
 pub(crate) const FORMER_SLUG: &str = "hexops";
 /// Bumped on any incompatible change to the agent protocol.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

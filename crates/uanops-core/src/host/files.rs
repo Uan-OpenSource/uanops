@@ -210,7 +210,7 @@ fn foreign(name: &str) -> bool {
     cfg!(windows) && name.contains(['\\', ':'])
 }
 
-fn gone(path: &Path) -> std::io::Result<()> {
+pub(super) fn gone(path: &Path) -> std::io::Result<()> {
     let once = || match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -411,54 +411,93 @@ fn size(path: &Path) -> u64 {
 
 /// To tell whether a download is what it should be.
 fn sha256(data: &[u8]) -> String {
-    // The first 32 bits of the fractions of the square and cube roots of the first primes.
-    let primes: Vec<u64> = (2..312u64).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0)).collect();
-    let root = |n: u64, power: u32| {
-        // floor(root(n) * 2^32), by halving.
-        let big = (n as u128) << (32 * power);
-        let (mut lo, mut hi) = (0u128, 1u128 << 38);
-        while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
-            let fits = if power == 2 { mid * mid <= big } else { mid.checked_mul(mid).and_then(|m| m.checked_mul(mid)).is_some_and(|m| m <= big) };
-            if fits { lo = mid } else { hi = mid }
-        }
-        lo as u32
-    };
-    let k: Vec<u32> = primes.iter().map(|&n| root(n, 3)).collect();
-    let mut h: Vec<u32> = primes[..8].iter().map(|&n| root(n, 2)).collect();
-    let mut end = data[data.len() / 64 * 64..].to_vec();
-    end.push(0x80);
-    while end.len() % 64 != 56 {
-        end.push(0);
+    let mut s = Sha256::new();
+    s.add(data);
+    s.done()
+}
+
+/// SHA-256 of something that comes in parts, such as a file too large for memory.
+pub(super) struct Sha256 {
+    h: [u32; 8],
+    k: &'static [u32],
+    left: Vec<u8>,
+    len: u64,
+}
+impl Sha256 {
+    pub(super) fn new() -> Self {
+        static START: std::sync::OnceLock<([u32; 8], Vec<u32>)> = std::sync::OnceLock::new();
+        let (h, k) = START.get_or_init(|| {
+            // The first 32 bits of the fractions of the square and cube roots of the first primes.
+            let primes: Vec<u64> = (2..312u64).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0)).collect();
+            let root = |n: u64, power: u32| {
+                // floor(root(n) * 2^32), by halving.
+                let big = (n as u128) << (32 * power);
+                let (mut lo, mut hi) = (0u128, 1u128 << 38);
+                while hi - lo > 1 {
+                    let mid = (lo + hi) / 2;
+                    let fits = if power == 2 { mid * mid <= big } else { mid.checked_mul(mid).and_then(|m| m.checked_mul(mid)).is_some_and(|m| m <= big) };
+                    if fits { lo = mid } else { hi = mid }
+                }
+                lo as u32
+            };
+            let h: Vec<u32> = primes[..8].iter().map(|&n| root(n, 2)).collect();
+            (h.try_into().unwrap(), primes.iter().map(|&n| root(n, 3)).collect())
+        });
+        Self { h: *h, k, left: Vec::new(), len: 0 }
     }
-    end.extend((data.len() as u64 * 8).to_be_bytes());
-    for block in data.as_chunks::<64>().0.iter().chain(end.as_chunks::<64>().0) {
-        let mut w = [0u32; 64];
-        for (w, b) in w.iter_mut().zip(block.as_chunks::<4>().0) {
-            *w = u32::from_be_bytes(*b);
+    pub(super) fn add(&mut self, mut data: &[u8]) {
+        self.len += data.len() as u64;
+        if !self.left.is_empty() {
+            let n = data.len().min(64 - self.left.len());
+            self.left.extend(&data[..n]);
+            data = &data[n..];
+            if self.left.len() < 64 {
+                return;
+            }
+            let full = std::mem::take(&mut self.left);
+            self.blocks(&full);
         }
-        for i in 16..64 {
-            let (a, b) = (w[i - 15], w[i - 2]);
-            let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
-            let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let mut v: [u32; 8] = h[..].try_into().unwrap();
-        for i in 0..64 {
-            let [a, b, c, _, e, f, g, last] = v;
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let t1 = last.wrapping_add(s1).wrapping_add((e & f) ^ (!e & g)).wrapping_add(k[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let t2 = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c));
-            v.rotate_right(1);
-            v[4] = v[4].wrapping_add(t1);
-            v[0] = t1.wrapping_add(t2);
-        }
-        for (h, x) in h.iter_mut().zip(v) {
-            *h = h.wrapping_add(x);
+        let whole = data.len() / 64 * 64;
+        self.blocks(&data[..whole]);
+        self.left.extend(&data[whole..]);
+    }
+    fn blocks(&mut self, data: &[u8]) {
+        for block in data.as_chunks::<64>().0 {
+            let mut w = [0u32; 64];
+            for (w, b) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+                *w = u32::from_be_bytes(*b);
+            }
+            for i in 16..64 {
+                let (a, b) = (w[i - 15], w[i - 2]);
+                let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
+                let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
+                w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            }
+            let mut v = self.h;
+            for (k, w) in self.k.iter().zip(w) {
+                let [a, b, c, d, e, f, g, last] = v;
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let t1 = last.wrapping_add(s1).wrapping_add((e & f) ^ (!e & g)).wrapping_add(*k).wrapping_add(w);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let t2 = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c));
+                // Written out: moving the array along calls the memmove of the system for every step, which is slow in the helper for WSL.
+                v = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
+            }
+            for (h, x) in self.h.iter_mut().zip(v) {
+                *h = h.wrapping_add(x);
+            }
         }
     }
-    h.iter().map(|x| format!("{x:08x}")).collect()
+    pub(super) fn done(mut self) -> String {
+        let mut end = std::mem::take(&mut self.left);
+        end.push(0x80);
+        while end.len() % 64 != 56 {
+            end.push(0);
+        }
+        end.extend((self.len * 8).to_be_bytes());
+        self.blocks(&end);
+        self.h.iter().map(|x| format!("{x:08x}")).collect()
+    }
 }
 
 /// Only tells files apart; nothing here relies on it being hard to forge.

@@ -1,5 +1,5 @@
 """What a person does with UanOps. Each journey checks the result outside the window too: files, Git, ports, processes."""
-import hashlib, json, os, shutil, signal, subprocess, time
+import hashlib, json, os, shutil, signal, subprocess, tarfile, time, zipfile
 
 from ui import free_port, web, windows_path
 
@@ -1595,6 +1595,152 @@ def vercel(r):
     r.check('to that team', json.loads((other / '.vercel/project.json').read_text())['orgId'] == 'team_1')
 
 
+def in_backup(file):
+    """Every file of the project in a backup, as any other program reads it."""
+    if file.suffix == '.zip':
+        with zipfile.ZipFile(file) as z:
+            all_ = {n: z.read(n) for n in z.namelist() if not n.endswith('/')}
+    else:
+        with tarfile.open(file) as t:
+            all_ = {m.name: t.extractfile(m).read() for m in t if m.isfile()}
+    return {n.removeprefix('project/'): hashlib.sha256(b).hexdigest() for n, b in all_.items() if n.startswith('project/')}
+
+
+def backup(r):
+    """Save a project with all that Git does not have, free up space, and bring it back. A stranger's backup is asked about."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    (d / '.gitignore').write_text('node_modules\n.env\n')
+    r.git(d, 'commit', '-qam', 'Ignore')
+    (d / 'server.js').write_text((d / 'server.js').read_text() + '// put aside\n')
+    r.git(d, 'stash', '-q')
+    (d / '.env').write_text('API_KEY=not-to-be-lost\n')
+    (d / 'idea.txt').write_text('not committed\n')
+    # Below a megabyte it is not worth leaving out.
+    fill(d / 'node_modules/.cache')
+    safe = r.folder / 'safe'
+    safe.mkdir()
+    kept = lambda: {k: v for k, v in contents(d).items() if not k.startswith('node_modules/')}
+    same = lambda a, b: {k: v for k, v in a.items() if k != '.git/index'} == {k: v for k, v in b.items() if k != '.git/index'}
+    before = kept()
+
+    a = r.open()
+    a.find('tidepool')
+    a.tap('back-up')
+    a.see('because the repository has no remote')
+    r.check('says what is only here', all(a.shows(x) for x in ('1 stash', '1 file not committed', '1 file with variables')) or a.shows('1 stash, 1 file not committed, 1 file with variables'), a.texts())
+    r.check('and what it leaves out', a.shows('which can be made again: node_modules'))
+    r.check('nothing is deleted unless I say so', a.ticked('backup-env')[1] and not a.ticked('backup-free')[1])
+    a.picture('looked')
+    a.tap('backup-go')
+    a.see('Choose the folder for the backup first')
+    a.tap('backup-to')
+    a.type(str(safe))
+    a.tap('backup-go')
+    a.see('Saved,', 40)
+    a.picture('saved')
+    first, = safe.iterdir()
+    r.check('it is a .tar.gz with every file, also those Git does not have', first.name.endswith('.tar.gz') and same(in_backup(first), before), sorted(set(before) ^ set(in_backup(first))))
+    r.check('the project is as it was', same(kept(), before) and (d / 'node_modules').exists())
+    a.tap('backup-done')
+    if not r.distro:
+        r.until('the folder is remembered', lambda: json.loads((r.data / 'settings.json').read_text()).get('backups') == str(safe))
+
+    # As a zip, without passwords, and freeing space.
+    a.tap('back-up')
+    a.tap('backup-zip')
+    if r.distro:
+        a.tap('backup-to')
+        a.type(str(safe))
+    a.tap('backup-env')
+    a.tap('backup-free')
+    a.picture('zip')
+    a.tap('backup-go')
+    a.see('Freed', 40)
+    second, = (f for f in safe.iterdir() if f != first)
+    r.check('a .zip without the variables', second.suffix == '.zip' and same(in_backup(second), {k: v for k, v in before.items() if k != '.env'}), second)
+    r.check('only what can be made again is gone', not (d / 'node_modules').exists() and same(kept(), before))
+    a.tap('backup-done')
+
+    def look_at(file, to):
+        a.tap('nav-1')
+        # What is beside the list slides in across the button.
+        a.still('details')
+        a.tap('add-project')
+        if r.distro:
+            a.tap(f'at-{r.distro}')
+        a.tap('restore')
+        a.tap('backup-file')
+        a.type(str(file))
+        a.tap('restore-read')
+        a.see('by UanOps')
+        a.tap('restore-to')
+        a.press('a', cmd=True)
+        a.type(str(to))
+        a.picture(f'found-{to.name}')
+        a.tap('restore-go')
+
+    full = r.work / 'full'
+    full.mkdir()
+    (full / 'mine.txt').write_text('mine\n')
+    look_at(first, full)
+    r.until('a folder with something in it is refused', lambda: a.has('restore-go') and any('empty' in t and 'full' in t for t in a.texts()))
+    r.check('and left alone', [f.name for f in full.iterdir()] == ['mine.txt'])
+    a.tap('restore-cancel')
+
+    again = r.work / 'again'
+    look_at(first, again)
+    r.until('it is added and says what to do next', lambda: a.has('back-install'), 40)
+    a.picture('restored')
+    r.check('every file is back', same(contents(again), before), sorted(set(before) ^ set(contents(again))))
+    r.check('with the stash and what was not committed', r.git(again, 'stash', 'list') == r.git(d, 'stash', 'list') != '' and r.git(again, 'status', '--porcelain') == '?? idea.txt')
+    old, new = r.registry()
+    r.check('it has a port of its own', old['port'] == port != new['port'] and new['path'] == str(again), new)
+    a.tap('back-install')
+    r.until('its packages are installed', lambda: (again / 'node_modules/gull/package.json').exists() and a.shows('Reinstalled'), 90)
+    r.check('in the version it had', installed(again, 'gull') == '1.0.0')
+
+    # What someone else could have put in.
+    mark = r.folder / 'it-ran'
+    hook = d / '.git/hooks/pre-commit'
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\necho hook >> "{mark}"\n')
+    hook.chmod(0o755)
+    r.uanops('projects', 'backup', 'tidepool', '--to', safe, '--yes')
+    third, = (f for f in safe.iterdir() if f not in (first, second))
+    odd = r.work / 'odd'
+    look_at(third, odd)
+    a.see('the Git hook pre-commit', 40)
+    a.picture('asks')
+    a.tap('restore-keep')
+    a.see('Say that you trust this backup first')
+    r.check('it is not in the list without an answer', len(r.registry()) == 2)
+    a.tap('restore-discard')
+    a.see('Really delete it?')
+    r.check('it asks once more', odd.exists())
+    a.tap('restore-discard')
+    r.until('nothing of it is left', lambda: a.shows('Nothing was restored') and not odd.exists())
+    a.tap('restore-go')
+    a.see('the Git hook pre-commit', 40)
+    a.tap('trust-backup')
+    a.tap('restore-keep')
+    r.until('with a yes it is added', lambda: len(r.registry()) == 3 and a.has('back-install'), 40)
+    r.check('and nothing of it ran', not mark.exists())
+    a.tap('nav-5')
+    a.see('Restored tidepool')
+
+    # A damaged one.
+    # In the middle of what a file holds: a zip has names and dates twice, and damage to the copy nobody reads changes nothing.
+    with zipfile.ZipFile(second) as z:
+        entry = max(z.infolist(), key=lambda e: e.compress_size)
+    bad = bytearray(second.read_bytes())
+    bad[entry.header_offset + 30 + len(entry.filename.encode()) + entry.compress_size // 2] ^= 255
+    second.write_bytes(bad)
+    look_at(second, r.work / 'broken')
+    r.until('a damaged file is refused', lambda: a.has('restore-go') and a.shows('damaged'), 40)
+    r.check('and leaves nothing', sorted(f.name for f in r.work.iterdir()) == ['again', 'full', 'odd', 'tidepool'], list(r.work.iterdir()))
+
+
 def search(r):
     """Who has a package or a vulnerability: by number, from the search box, as a command, and the update for what is ticked."""
     r.npm()
@@ -1650,6 +1796,6 @@ def search(r):
     a.picture('package')
 
 
-ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'secrets': secrets, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
+ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'backup': backup, 'secrets': secrets, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
 # Only with --windows.
 WINDOWS = {'wsl': wsl}

@@ -37,6 +37,10 @@ Your editor and terminal, and extra buttons for Claude Desktop, Orca and Hermes 
 
 A project whose script names a port keeps that one, and projects you already have do not change. You can always type another port when you add a project, or later in its own Settings.
 
+## Backups
+
+The folder that backups go into, and whether they are a `.tar.gz` or a `.zip`. See [Backing up and restoring](backup.md).
+
 ## Assistants
 
 The command that lets Claude Code look at your projects through UanOps. See [Assistants](assistants.md).

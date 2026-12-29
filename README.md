@@ -22,6 +22,7 @@ UanOps CE is the free Community Edition of UanOps. It starts and stops your dev 
 - **History:** what was updated in each project, from which version to which, how the checks went, and what was undone.
 - **Git and Vercel:** choose files, commit, push, and open pull requests. If you turn it on, link a project to Vercel and deploy it from here.
 - **Housekeeping:** see what takes up space and remove what can be made again.
+- **Backup:** save a whole project in one file, also what is not committed or pushed, and restore it.
 - **Command line and assistants:** most of it also works as a command, and an assistant such as Claude Code can look at your projects.
 
 ## What it looks like

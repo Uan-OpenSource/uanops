@@ -24,6 +24,7 @@ const PAGES: &[Page] = pages! {
     "deploying", "vercel preview production";
     "dependencies", "packages versions find";
     "housekeeping", "clean tidy disk space cache node_modules branches free";
+    "backup", "restore save archive zip tar copy disk";
     "logs", "activity alerts bell";
     "terminal", "shell console";
     "settings", "preferences schedule webhook editor theme";

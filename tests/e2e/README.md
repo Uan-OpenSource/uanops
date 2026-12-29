@@ -31,6 +31,7 @@ Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures
 | `git` | Choosing files, own message, a hook that refuses, no branch, push, a refused push, a secret that holds a push back |
 | `blocked` | "Never push with a finding": a secret holds back a push by command and from the window |
 | `housekeeping` | Only what was ticked and confirmed goes, never through a link, from what runs, or something of the person's |
+| `backup` | A backup holds every file and is read by other programs, it comes back as it was, and one with programs, damage or a folder in use is held |
 | `dashboard` | Every number, line and button leads to the projects it names, and to no other |
 | `secrets` | What `.env` files hold stays out of copied text, the activity log and what an assistant is told |
 | `tools` | CVE Lite's database: download, use, a failed update, removing. A report, options that are typed, and port ranges for new projects |

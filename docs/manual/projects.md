@@ -44,4 +44,4 @@ While a project with Next.js 16 runs in development, UanOps shows the errors and
 - **Prepared updates**: updates that UanOps installs by itself and leaves for you to try.
 - **Safe Chain**: checks what is installed for malware.
 - A health check address, so UanOps notices a server that runs but does not answer.
-- **Remove** takes the project off the list. Its folder is not touched.
+- **Remove** takes the project off the list. Its folder is not touched. To save it first, see [Backing up and restoring](backup.md).

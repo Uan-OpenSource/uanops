@@ -123,8 +123,8 @@ pub struct State {
     pub bell_show: usize,
     /// The address being typed; a saved one is never shown.
     pub webhook: TextEdit,
-    /// Being typed: an advisory server, packages that need not wait, registries, and ports for new projects.
-    pub typed: [TextEdit; 4],
+    /// Being typed: an advisory server, packages that need not wait, registries, ports for new projects, and the folder for backups.
+    pub typed: [TextEdit; 5],
     pub testing: bool,
     pub tested: Option<Result<(), String>>,
     /// Every package of every project. Rebuilt by `live::tally`.
@@ -132,6 +132,7 @@ pub struct State {
     pub deps: ui::deps::Deps,
     pub terminal: ui::terminal::Terminals,
     pub deploys: ui::deploys::Deploys,
+    pub backup: ui::backup::Backups,
 }
 
 fn start() -> State {
@@ -478,6 +479,26 @@ fn fixture_deploys(s: &mut State) {
     s.log = (uanops_core::vercel::log_id(&id), "$ vercel deploy --yes\nUploading 48 files\nBuilding\nCreating an optimized production build".into());
 }
 
+fn backing_up(s: &mut State) {
+    use ui::backup::{Form, Stage};
+    (s.page, s.tab) = (10, 0);
+    (s.apps[s.sel].on, s.apps[s.sel].ours) = (false, false);
+    let look = uanops_core::backup::Look { folder: "/home/me/work/tidepool".into(), files: 1284, bytes: 96 << 20, env: vec![".env.local".into()], left_out: vec!["node_modules".into(), ".next".into()], left_kb: 1_340_000,
+        only_here: vec!["3 commits not pushed".into(), "1 stash".into(), "2 files not committed".into(), "1 file with variables, such as .env".into()],
+        warnings: vec!["Databases and other data in Docker are not in it".into()], ..Default::default() };
+    s.backup.form = Some(Form { id: s.apps[s.sel].id.clone(), to: TextEdit::new("/mnt/d/Backups"), env: true, zip: false, free: false, whole: false, look: Some(look), asked: 1, stage: Stage::Ready, problem: None });
+}
+fn restoring(s: &mut State) {
+    use uanops_core::backup::About;
+    s.page = ui::ADD;
+    s.distros = vec!["Ubuntu-24.04".into()];
+    let mut project = s.apps.iter().find_map(|a| a.project.clone()).unwrap();
+    project.name = "Orchard".into();
+    let about = About { format: 1, made_ms: uanops_core::packages::now_ms() - 3 * 86_400_000, uanops: "0.1.33".into(), system: "linux".into(), inside: String::new(), files: 1284, bytes: 96 << 20, env: true,
+        left_out: vec!["node_modules".into()], programs: vec!["node v24.1.0".into(), "pnpm 11.2.0".into()], project, updates: vec![] };
+    s.backup.restore = Some(ui::backup::Restore { file: TextEdit::new("/mnt/d/Backups/orchard-2026-12-25-101500.tar.gz"), to: TextEdit::new("/home/me/work/orchard"), about: Some(about), ..Default::default() });
+}
+
 fn add_form(s: &mut State) {
     s.page = ui::ADD;
     s.distros = vec!["Ubuntu-24.04".into(), "Debian".into()];
@@ -747,6 +768,17 @@ pub fn run() {
             }),
             ("live-deploys", |s| { fixture(s); fixture_deploys(s); }),
             ("live-deploys-light", |s| { fixture(s); fixture_deploys(s); s.light = true; }),
+            ("live-backup", |s| { fixture(s); backing_up(s); }),
+            ("live-backup-light", |s| { fixture(s); backing_up(s); s.light = true; let f = s.backup.form.as_mut().unwrap(); (f.zip, f.free) = (true, true); f.problem = Some("there is no folder /mnt/d/Backups".into()); }),
+            ("live-backup-around", |s| { fixture(s); backing_up(s); s.backup.form.as_mut().unwrap().look = Some(uanops_core::backup::Look { around: Some("/home/me/work/harbour".into()), ..Default::default() }); }),
+            ("live-backup-working", |s| { fixture(s); backing_up(s); s.backup.form.as_mut().unwrap().stage = ui::backup::Stage::Working(Default::default()); }),
+            ("live-backup-done", |s| { fixture(s); backing_up(s); s.backup.form.as_mut().unwrap().stage = ui::backup::Stage::Done { file: "/mnt/d/Backups/tidepool-2026-12-28-101500.tar.gz".into(), bytes: 31 << 20, freed: Some(Ok(1_340_000)) }; }),
+            ("live-restore-file", |s| { fixture(s); restoring(s); let r = s.backup.restore.as_mut().unwrap(); (r.about, r.file) = (None, TextEdit::default()); }),
+            ("live-restore", |s| { fixture(s); restoring(s); }),
+            ("live-restore-light", |s| { fixture(s); restoring(s); s.light = true; s.backup.restore.as_mut().unwrap().busy = Some(("Restoring, and comparing every file", Default::default())); }),
+            ("live-restore-trust", |s| { fixture(s); restoring(s); let r = s.backup.restore.as_mut().unwrap(); r.asks = Some(uanops_core::backup::Unlisted { host: Default::default(), folder: "/home/me/work/orchard".into(),
+                about: r.about.clone().unwrap(), links: vec![], starts: vec!["core.hooksPath = .husky".into(), "the Git hook pre-commit".into()] }); }),
+            ("live-restored", |s| { fixture(s); (s.page, s.tab) = (10, 0); s.apps[s.sel].on = false; s.backup.back = Some(ui::backup::Back { id: s.apps[s.sel].id.clone(), links: vec!["public/photos".into()], bare: true }); }),
             ("live-unlinked", |s| { fixture(s); unlinked(s); s.deploys.linking = None; }),
             ("live-linking", |s| { fixture(s); unlinked(s); }),
             ("live-deploys-none", |s| { fixture(s); fixture_deploys(s); s.log.0.clear(); s.deploys.now.clear(); let id = s.apps[s.sel].id.clone(); s.deploys.lists.insert(id, Err("Vercel is not signed in where this project lives. Run `vercel login` in its terminal".into())); }),

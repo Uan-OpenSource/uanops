@@ -40,7 +40,8 @@ fn names(s: &State, n: usize, key: &'static str, [name, note, label, hint]: [&st
         0 => (|s| &mut s.typed[0], |s| save_typed(s, 0)),
         1 => (|s| &mut s.typed[1], |s| save_typed(s, 1)),
         2 => (|s| &mut s.typed[2], |s| save_typed(s, 2)),
-        _ => (|s| &mut s.typed[3], |s| save_typed(s, 3)),
+        3 => (|s| &mut s.typed[3], |s| save_typed(s, 3)),
+        _ => (|s| &mut s.typed[4], |s| save_typed(s, 4)),
     };
     col().px(14.0).py(11.0).gap(6.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
         .child(t(name, inter(13.5, 500.0), p.text)).child(body(note, p.muted).wrap())
@@ -130,6 +131,14 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         pick("terminal", "Terminal", Terminal::ALL.iter().filter(|&&x| s.windows || x != Terminal::WindowsTerminal).map(|&x| (x.name().to_string(), now.terminal == x, Change::Terminal(x))).collect(), p), p));
     let adding = panel("New projects", "", p).child(names(s, 3, "ports", ["Port ranges", "New projects get a free port from these. One that names its own port keeps it. Without a range, it is the next free port above your other projects.", "Range", "4100-4199"],
         now.ports.iter().map(|x| (format!("{}-{}", x.0, x.1), Change::Ports(now.ports.iter().filter(|y| *y != x).copied().collect()))).collect(), p));
+    let backups = panel("Backups", "", p).child(names(s, 4, "backups", ["Folder", "Where backups go unless you choose another folder for one. A disk other than the one with your projects is best.", "Folder", if cfg!(windows) { r"D:\Backups" } else { "~/Backups" }],
+        (!now.backups.is_empty()).then(|| (now.backups.clone(), Change::Backups(String::new()))).into_iter().collect(), p))
+        .child(row().px(14.0).pb(11.0).child(secondary("browse-backups", "Browse", p).on_press(|_: &mut State, tx: &mut rune::Tx| super::backup::pick_folder(tx, "Choose the folder for backups", None, |s, r| match r {
+            Ok(path) => choose(s, Change::Backups(path)),
+            Err(e) => s.notice = Some(e),
+        }))))
+        .child(item("Format", "Both hold the same. Every system opens a .zip by itself.",
+            pick("backup-format", "Format", [(".tar.gz", false), (".zip", true)].into_iter().map(|(n, zip)| (n.to_string(), now.zip == zip, Change::Zip(zip))).collect(), p), p));
     let mut also = panel("More buttons for opening projects", "Turn on the ones you use", p);
     for x in Companion::ALL {
         let on = now.has(x);
@@ -231,5 +240,5 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     col().px(20.0).py(18.0).gap(12.0)
         .child(row().gap(12.0).items_baseline().child(t("Settings", inter(21.0, 600.0), p.text)).child(body("For all projects. Saved as you choose.", p.muted)))
         .children(s.notice.iter().map(|_| notice(s, p)))
-        .child(col().key("choices").grow(1.0).h(0.0).scroll(ScrollSpec::default()).child(if table::narrow() { col().gap(12.0) } else { row().gap(12.0).items_start() }.child(half().child(needs::settings(s, p)).child(schedule).child(builds::main(s, p)).child(checking).child(adding).child(opening).child(helping).child(deploying)).child(half().child(tools).child(options).child(alerts).child(also).child(look).child(about))))
+        .child(col().key("choices").grow(1.0).h(0.0).scroll(ScrollSpec::default()).child(if table::narrow() { col().gap(12.0) } else { row().gap(12.0).items_start() }.child(half().child(needs::settings(s, p)).child(schedule).child(builds::main(s, p)).child(checking).child(adding).child(backups).child(opening).child(helping).child(deploying)).child(half().child(tools).child(options).child(alerts).child(also).child(look).child(about))))
 }

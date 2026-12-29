@@ -220,8 +220,8 @@ fn overview(s: &State, i: usize, d: &Details, p: &Pal) -> El {
         row_for("Next.js dev lock file".into(), (!busy).then(|| link("dev-lock".into(), "Delete", p).on_press(move |s: &mut State| task(s, i, Task::DeleteDevLock))));
     }
     let words = (!d.description.is_empty()).then(|| col().px(14.0).pb(8.0).child(body(d.description.clone(), p.muted).w(310.0).wrap()));
-    let left = col().gap(12.0).child(todo).child(output(s, x, &x.id, "", p).h(260.0)).children(d.git.as_ref().map(|g| commits(s, g, 5, p)));
-    let side = col().gap(12.0).children(deploys::unlinked(s, i, p)).child(panel("About", "", p).children(words).child(col().px(14.0).pb(8.0).child(facts(p, info)).child(about(s, x, p)))).child(scripts).child(upkeep);
+    let left = col().gap(12.0).children(backup::view(s, i, p)).child(todo).child(output(s, x, &x.id, "", p).h(260.0)).children(d.git.as_ref().map(|g| commits(s, g, 5, p)));
+    let side = col().gap(12.0).children(deploys::unlinked(s, i, p)).children(backup::side(s, i, p)).child(panel("About", "", p).children(words).child(col().px(14.0).pb(8.0).child(facts(p, info)).child(about(s, x, p)))).child(scripts).child(upkeep);
     parts(left, side)
 }
 

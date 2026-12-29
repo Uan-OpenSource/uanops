@@ -11,6 +11,8 @@ use uanops_core::events::{Area, Event, told};
 use uanops_core::release::{self, Release};
 use uanops_core::settings::{self, Change, Settings};
 use uanops_core::browser::{self, Said};
+use uanops_core::backup::{self, About as BackupOf, Look, Unlisted, Wish};
+use crate::ui::backup::{Back, Form as BackupForm, Restore, Stage as BackupStage};
 use uanops_core::add::{self, Looked, New, Ready};
 use uanops_core::control::{self, Action, Restarts, Setting};
 use uanops_core::host::files::{self, Files};
@@ -298,6 +300,7 @@ pub fn save_typed(s: &mut State, n: usize) {
         return;
     }
     let c = match n { 0 => Change::Osv(text), 1 => Change::Free(&s.settings.rules.free | &listed(&text)), 2 => Change::Registries(&s.settings.rules.registries | &listed(&text)),
+        4 => Change::Backups(text),
         _ => match uanops_core::settings::ranges(&text) {
             Ok(more) => Change::Ports(&s.settings.ports | &more),
             Err(e) => return s.notice = Some(format!("Not saved: {e}")),
@@ -412,6 +415,15 @@ enum Msg {
     /// The teams on Vercel, and the projects of the one with this number.
     Sites(String, usize, Result<(Vec<Team>, Vec<Site>), String>),
     Linked(String, Result<(), String>),
+    /// What a backup would hold, with the number of the look.
+    BackupLook(u64, Result<Look, String>),
+    /// The file, its size, what freeing space did, and the folder it was to go into.
+    BackedUp(String, Result<Saved, String>, String),
+    /// What the file says it is, and a folder it could go into.
+    BackupRead(String, Result<Box<(BackupOf, String)>, String>),
+    Unpacked(Result<Box<Unlisted>, String>),
+    Restored(Result<Back, String>),
+    Discarded(Result<(), String>),
     /// The WSL distros that do not answer now.
     Silent(Vec<String>),
     Deployments(String, Result<Vec<Deployment>, String>),
@@ -899,6 +911,10 @@ fn apply(s: &mut State, m: Msg) {
             if s.apps.is_empty() && !s.add.asked {
                 get_ready(s, false);
             }
+            // One that was just brought back says what to do next.
+            if s.page == 1 && s.select.is_none() && let Some(i) = s.backup.back.as_ref().and_then(|b| s.fresh.contains(&b.id).then(|| s.apps.iter().position(|a| a.id == b.id))?) {
+                (s.page, s.sel, s.tab) = (DETAIL, i, 0);
+            }
             // The first look at what was just added.
             if !s.fresh.is_empty() && s.fresh.iter().all(|id| s.apps.iter().any(|a| a.id == *id)) {
                 s.fresh.clear();
@@ -1068,6 +1084,82 @@ fn apply(s: &mut State, m: Msg) {
                 Err(e) => l.problem = Some(e),
             }
         },
+        Msg::BackupLook(n, r) => if let Some(f) = s.backup.form.as_mut().filter(|f| f.asked == n && matches!(f.stage, BackupStage::Looking)) {
+            f.stage = BackupStage::Ready;
+            match r {
+                Ok(l) => (f.look, f.problem) = (Some(l), None),
+                Err(e) => (f.look, f.problem) = (None, Some(e)),
+            }
+        },
+        Msg::BackedUp(id, r, to) => {
+            // Something else may be under way that began before.
+            if s.busy.get(&id).is_some_and(|b| *b == "Backing up") {
+                s.busy.remove(&id);
+            }
+            // The first folder that worked is the one for the next backup too.
+            if r.is_ok() && s.settings.backups.is_empty() && usual(&to) {
+                choose(s, Change::Backups(to));
+            }
+            let name = s.apps.iter().find(|a| a.id == id).map_or(id.clone(), |a| a.name.clone());
+            let elsewhere = s.page != DETAIL || s.apps.get(s.sel).is_none_or(|a| a.id != id);
+            if let Some(f) = s.backup.form.as_mut().filter(|f| f.id == id) {
+                match r {
+                    Ok((file, bytes, freed)) => f.stage = BackupStage::Done { file, bytes, freed },
+                    Err(e) => (f.stage, f.problem) = (BackupStage::Ready, Some(if e == "cancelled" { "Stopped. Nothing was saved".into() } else { e })),
+                }
+                if elsewhere {
+                    let done = matches!(f.stage, BackupStage::Done { .. });
+                    let text = if done { format!("{name} is backed up.") } else { format!("{name} was not backed up: {}", f.problem.clone().unwrap_or_default()) };
+                    s.said = done.then(|| text.clone());
+                    s.notice = Some(text);
+                }
+            }
+            refresh(s);
+        }
+        Msg::BackupRead(file, r) => if let Some(f) = &mut s.backup.restore {
+            f.busy = None;
+            // Another file was typed meanwhile.
+            if f.file.text.trim() != file {
+                return;
+            }
+            match r {
+                Ok(read) => {
+                    let (a, to) = *read;
+                    if f.to.text.trim().is_empty() { f.to = TextEdit::new(&to); }
+                    f.about = Some(a);
+                }
+                Err(e) => f.problem = Some(stopped(e)),
+            }
+        },
+        Msg::Unpacked(r) => {
+            let Some(f) = &mut s.backup.restore else { return };
+            f.busy = None;
+            match r {
+                Ok(u) if u.starts.is_empty() => {
+                    f.asks = Some(*u);
+                    f.trust = true;
+                    keep_restored(s);
+                }
+                Ok(u) => (f.asks, f.trust) = (Some(*u), false),
+                Err(e) => f.problem = Some(stopped(e)),
+            }
+        }
+        Msg::Discarded(r) => if let Some(f) = &mut s.backup.restore {
+            f.busy = None;
+            match r {
+                Ok(()) => (f.asks, f.problem) = (None, Some("Nothing was restored.".into())),
+                Err(e) => f.problem = Some(format!("It could not be deleted: {e}")),
+            }
+        },
+        Msg::Restored(Err(e)) => if let Some(f) = &mut s.backup.restore { (f.busy, f.problem) = (None, Some(e)) },
+        Msg::Restored(Ok(b)) => {
+            s.add = Default::default();
+            s.add.asked = true;
+            (s.backup.restore, s.fresh) = (None, vec![b.id.clone()]);
+            (s.page, s.filter, s.only, s.select) = (1, 0, None, Some(b.id.clone()));
+            s.backup.back = Some(b);
+            refresh(s);
+        }
         Msg::Linked(id, r) => {
             match r {
                 Ok(()) => s.deploys.linking = None,
@@ -1918,6 +2010,119 @@ pub fn link_site(s: &mut State, i: usize, site: Site) {
         let r = hosts.get(&p.host).and_then(|h| vercel::link(h.as_ref(), &store()?, &p, &team, &site));
         post.send(Msg::Linked(p.id, r));
     });
+}
+
+type Saved = (String, u64, Option<Result<u64, String>>);
+/// On Windows, a folder that only one distro has is not one for every project.
+fn usual(to: &str) -> bool {
+    !cfg!(windows) || to.as_bytes().get(1) == Some(&b':')
+}
+fn stopped(e: String) -> String {
+    if e == "cancelled" { "Stopped. Nothing was restored".into() } else { e }
+}
+pub fn open_backup(s: &mut State, i: usize) {
+    if s.backup.form.as_ref().is_some_and(|f| matches!(f.stage, BackupStage::Working(_))) {
+        return;
+    }
+    let Some(a) = s.apps.get(i) else { return };
+    s.backup.form = Some(BackupForm { id: a.id.clone(), to: TextEdit::new(&s.settings.backups), env: true, zip: s.settings.zip, free: false, whole: false, look: None, asked: 0, stage: BackupStage::Ready, problem: None });
+    look_at_backup(s);
+}
+/// Finds out what would be in it, and what to know about the folder.
+pub fn look_at_backup(s: &mut State) {
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (Some(link), Some(f)) = (&s.link, s.backup.form.as_mut().filter(|f| matches!(f.stage, BackupStage::Ready))) else { return };
+    f.asked = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    (f.stage, f.problem) = (BackupStage::Looking, None);
+    let (post, hosts, id, n) = (link.post.clone(), link.hosts.clone(), f.id.clone(), f.asked);
+    let (wish, to) = (Wish { env: true, whole: f.whole, zip: f.zip }, Some(f.to.text.trim().to_string()).filter(|t| !t.is_empty()));
+    std::thread::spawn(move || post.send(Msg::BackupLook(n, store().and_then(|d| backup::look(&hosts, &d, &id, &wish, to.as_deref(), &Cancel::default())))));
+}
+pub fn make_backup(s: &mut State) {
+    let (Some(link), Some(f)) = (&s.link, s.backup.form.as_mut().filter(|f| matches!(f.stage, BackupStage::Ready))) else { return };
+    let to = f.to.text.trim().to_string();
+    if to.is_empty() {
+        f.problem = Some("Choose the folder for the backup first.".into());
+        return;
+    }
+    let free = f.free && !f.whole && s.apps.iter().any(|a| a.id == f.id && !a.on);
+    if free {
+        if s.busy.contains_key(&f.id) {
+            f.problem = Some("Wait until UanOps is done with this project.".into());
+            return;
+        }
+        s.busy.insert(f.id.clone(), "Backing up");
+    }
+    let (cancel, wish, id) = (Cancel::default(), Wish { env: f.env, whole: f.whole, zip: f.zip }, f.id.clone());
+    (f.stage, f.problem) = (BackupStage::Working(cancel.clone()), None);
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    std::thread::spawn(move || {
+        let r = store().and_then(|d| {
+            let b = backup::make(&hosts, &d, &id, &wish, &to, &cancel)?;
+            Ok((b.file, b.made.bytes, free.then(|| backup::free(&hosts, &d, &id, &b.left_out, &cancel))))
+        });
+        post.send(Msg::BackedUp(id, r, to));
+    });
+}
+
+fn restoring(s: &mut State, doing: &'static str) -> Option<(Post, Arc<Hosts>, HostId, Cancel)> {
+    let (link, host) = (s.link.as_ref()?, s.add.host.clone());
+    let f = s.backup.restore.as_mut().filter(|f| f.busy.is_none())?;
+    let cancel = Cancel::default();
+    (f.busy, f.problem) = (Some((doing, cancel.clone())), None);
+    Some((link.post.clone(), link.hosts.clone(), host, cancel))
+}
+fn refuse(s: &mut State, why: &str) {
+    if let Some(f) = &mut s.backup.restore {
+        f.problem = Some(why.into());
+    }
+}
+pub fn read_backup(s: &mut State) {
+    let Some(file) = s.backup.restore.as_ref().map(|f: &Restore| f.file.text.trim().to_string()) else { return };
+    if file.is_empty() {
+        return refuse(s, "Choose the backup first.");
+    }
+    let near = s.add.ready.as_ref().and_then(|r| r.folders.first().cloned());
+    let Some((post, hosts, at, _)) = restoring(s, "Reading it") else { return };
+    std::thread::spawn(move || {
+        let r = hosts.get(&at).and_then(|h| {
+            let a = backup::read(h.as_ref(), &backup::place(h.as_ref(), &at, &file)?)?;
+            // The folder it had, beside the other projects.
+            let name = a.project.path.trim_end_matches(['/', '\\']).strip_suffix(&a.inside).unwrap_or(&a.project.path).trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+            let to = near.map_or(String::new(), |n| format!("{}{}{name}", n.trim_end_matches(['/', '\\']), if h.windows() { '\\' } else { '/' }));
+            Ok(Box::new((a, to)))
+        });
+        post.send(Msg::BackupRead(file, r));
+    });
+}
+pub fn restore_backup(s: &mut State) {
+    let Some((file, to)) = s.backup.restore.as_ref().map(|f| (f.file.text.trim().to_string(), f.to.text.trim().to_string())) else { return };
+    if to.is_empty() {
+        return refuse(s, "Choose a new or empty folder first.");
+    }
+    let Some((post, hosts, at, cancel)) = restoring(s, "Restoring, and comparing every file") else { return };
+    std::thread::spawn(move || post.send(Msg::Unpacked(store().and_then(|d| backup::unpack(&hosts, &d, &at, &file, &to, &cancel)).map(Box::new))));
+}
+pub fn keep_restored(s: &mut State) {
+    let Some(f) = &s.backup.restore else { return };
+    if !f.trust {
+        return refuse(s, "Say that you trust this backup first.");
+    }
+    let Some(u) = f.asks.clone() else { return };
+    let Some((post, hosts, ..)) = restoring(s, "Adding it") else { return };
+    std::thread::spawn(move || post.send(Msg::Restored(store().and_then(|d| backup::list(&d, &u)).map(|(id, _)| {
+        // It may have been without packages already when it was backed up.
+        let bare = hosts.get(&u.host).is_ok_and(|h| {
+            let there = |at: &str, name: &str| h.is_dir(&format!("{at}/{name}")).unwrap_or(true);
+            h.read_file(&format!("{}/package.json", u.path())).is_ok() && !there(&u.folder, "node_modules") && !there(&u.path(), "node_modules") && h.read_file(&format!("{}/.pnp.cjs", u.folder)).is_err()
+        });
+        Back { id, links: u.links, bare }
+    }))));
+}
+pub fn discard_restored(s: &mut State) {
+    let Some(u) = s.backup.restore.as_ref().and_then(|f| f.asks.clone()) else { return };
+    let Some((post, hosts, ..)) = restoring(s, "Deleting it") else { return };
+    std::thread::spawn(move || post.send(Msg::Discarded(backup::discard(&hosts, &u))));
 }
 
 /// Asks Vercel for the latest deployments of a project.

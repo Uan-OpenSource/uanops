@@ -1,6 +1,7 @@
 //! Where commands run. Core never shells out directly: everything goes through a [`Host`], so a project inside a
 //! WSL distro and one on this machine are handled by the same code.
 pub mod files;
+pub mod pack;
 mod load;
 mod local;
 #[cfg(unix)]
@@ -165,6 +166,10 @@ pub trait Host: Send + Sync {
     fn read_file(&self, path: &str) -> Result<String, String>;
     fn is_dir(&self, path: &str) -> Result<bool, String>;
     fn files(&self, what: &files::Files) -> Result<serde_json::Value, String>;
+    /// Packs or unpacks a whole project, which can take long.
+    fn pack(&self, _what: &pack::Pack, _cancel: &Cancel) -> Result<serde_json::Value, String> {
+        Err("projects cannot be packed here".into())
+    }
     fn windows(&self) -> bool {
         false
     }

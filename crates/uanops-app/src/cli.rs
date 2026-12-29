@@ -30,6 +30,11 @@ pub const USAGE: &str = "usage: uanops <command>
   projects import <hexops.config.json> [--host wsl:<distro>] [--trust]
                                               add the projects from the old HexOps
   projects import --from wsl:<distro> [--trust]   add the projects registered with UanOps inside a distro
+  projects backup <id> [--to <folder>] [--yes] [--zip|--tar] [--without-env] [--whole] [--free] [--json]
+                                              what a backup would hold; with --yes, make it. --whole takes the repository
+                                              around it too, --free then removes what can be made again
+  projects restore <file> [<new folder> [--trust]] [--host wsl:<distro>] [--json]
+                                              check a backup; with a folder, restore it there and add the project
   projects start <id> [--production]          run its `dev` script, or build it and run `start`
   projects stop|restart <id>                  end it, or run it again in the same mode
   projects set <id> autostart|restart-on-crash on|off
@@ -548,7 +553,7 @@ pub fn settings(args: &[String]) -> Result<(), Fail> {
             let time = |n: u64| if n < 60 { format!("{n}s") } else { format!("{}m", n / 60) };
             let set = |all: &std::collections::BTreeSet<String>| if all.is_empty() { "off".to_string() } else { all.iter().cloned().collect::<Vec<_>>().join(",") };
             // One for each name, in the same order.
-            let now: [String; NAMES.len()] = [time(s.status_secs), format!("{}h", s.reuse_hours), if s.scan_hours == 0 { "never".into() } else { format!("{}h", s.scan_hours) }, format!("{}h", s.hour), if s.ports.is_empty() { "off".into() } else { uanops_core::settings::span(&s.ports) }, s.editor.command().into(),
+            let now: [String; NAMES.len()] = [time(s.status_secs), format!("{}h", s.reuse_hours), if s.scan_hours == 0 { "never".into() } else { format!("{}h", s.scan_hours) }, format!("{}h", s.hour), if s.ports.is_empty() { "off".into() } else { uanops_core::settings::span(&s.ports) }, if s.backups.is_empty() { "off".into() } else { s.backups.clone() }, if s.zip { "zip" } else { "tar.gz" }.into(), s.editor.command().into(),
                 s.terminal.id().into(), on(s.companions.contains("claude-desktop")), on(s.companions.contains("orca")), on(s.companions.contains("hermes")), on(s.vercel), on(!s.off.contains("cve-lite")), on(s.new_gates.contains("safe-chain")), on(s.gitleaks),
                 on(s.rules.offline), if s.rules.osv.is_empty() { "off".into() } else { s.rules.osv.clone() }, s.rules.age_hours.map_or("own".into(), |h| format!("{h}h")), set(&s.rules.free), set(&s.rules.registries), on(s.rules.encoded), on(s.rules.strict), on(s.rules.block), s.rules.build_rule.id().into(), if s.light { "light" } else { "dark" }.into(),
                 if s.webhook.url.is_empty() { "off".into() } else { s.webhook.host().to_string() }, on(s.webhook.crashes), on(s.webhook.critical), on(s.summary)];
@@ -745,7 +750,107 @@ pub fn hosts(args: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// `projects backup` and `projects restore`.
+fn backup(args: &[String]) -> Result<(), Fail> {
+    use uanops_core::backup::{self, Wish};
+    use uanops_core::tidy::size;
+    let (mut words, mut json, mut yes, mut trust, mut wish, mut to, mut host) = (Vec::new(), false, false, false, Wish { env: true, ..Wish::default() }, None, HostId::Local);
+    let (mut free, mut kind) = (false, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "--yes" => yes = true,
+            "--trust" => trust = true,
+            "--without-env" => wish.env = false,
+            "--whole" => wish.whole = true,
+            "--free" => free = true,
+            "--zip" => kind = Some(true),
+            "--tar" => kind = Some(false),
+            "--to" => to = Some(it.next().ok_or(Fail::Usage("--to needs a folder".into()))?.as_str()),
+            "--host" => host = it.next().ok_or(Fail::Usage("--host needs a value".into()))?.parse().map_err(Fail::Usage)?,
+            x if x.starts_with('-') => return Err(Fail::Usage(format!("`{x}` is not an option of `projects {}`", args[0]))),
+            x => words.push(x),
+        }
+    }
+    let (store, hosts, cancel) = (JsonStore::new(data_dir()?), Hosts::new(AGENT), Cancel::default());
+    let usual = store.load_settings()?;
+    wish.zip = kind.unwrap_or(usual.zip);
+    let to = to.or((!usual.backups.is_empty()).then_some(usual.backups.as_str()));
+    match words[..] {
+        ["backup", id] if !yes => {
+            let l = backup::look(&hosts, &store, id, &wish, to, &cancel)?;
+            if json {
+                println!("{}", json!(l));
+                return Ok(());
+            }
+            if let Some(top) = l.around {
+                println!("It is a folder in the repository in {top}, which has its commits. Add --whole to back up all of that.");
+                return Ok(());
+            }
+            println!("Would save {} files of {}, {} before they are packed", l.files, l.folder, size(l.bytes / 1024));
+            if !l.left_out.is_empty() { println!("Left out, because it can be made again ({}): {}", size(l.left_kb), l.left_out.join(", ")) }
+            if !l.only_here.is_empty() { println!("Only on this computer: {}", l.only_here.join("; ")) }
+            if !l.env.is_empty() { println!("{}: {}", if wish.env { "With variables, which are often passwords" } else { "Without" }, l.env.join(", ")) }
+            if !l.vars.is_empty() { println!("{}, set in UanOps: {}", if wish.env { "With variables" } else { "Without the variables" }, l.vars.join(", ")) }
+            l.warnings.iter().for_each(|w| println!("{w}."));
+            println!("{}", to.map_or("Add --to <folder> --yes to make it.".into(), |t| format!("Add --yes to make it in {t}.")));
+            Ok(())
+        }
+        ["backup", id] => {
+            let to = to.ok_or(Fail::Usage("say where it goes, with --to <folder>, or for all backups with `settings set backups <folder>`".into()))?;
+            let backup::Saved { file, made: m, left_out, warnings } = backup::make(&hosts, &store, id, &wish, to, &cancel)?;
+            let freed = if free { Some(backup::free(&hosts, &store, id, &left_out, &cancel).map_err(|e| format!("The backup is in {file}. Space was not freed: {e}"))?) } else { None };
+            if json { println!("{}", json!({ "file": file, "files": m.files, "bytes": m.bytes, "freed_kb": freed, "left_out": left_out, "warnings": warnings })) }
+            else { println!("Saved {} files in {file}, {}. Every file in it was read back and compared.", m.files, size(m.bytes / 1024)) }
+            if !json {
+                if !left_out.is_empty() { println!("Left out, because it can be made again: {}", left_out.join(", ")) }
+                warnings.iter().for_each(|w| println!("{w}."));
+            }
+            if let Some(kb) = freed.filter(|_| !json) { println!("Removed what can be made again, {}. Install its packages before you start it.", size(kb)) }
+            Ok(())
+        }
+        ["restore", file] => {
+            let h = hosts.get(&host)?;
+            let file = backup::place(h.as_ref(), &host, file)?;
+            let a = backup::read(h.as_ref(), &file)?;
+            let m = backup::check(h.as_ref(), &file, &cancel)?;
+            if json {
+                println!("{}", json!({ "name": a.project.name, "made_ms": a.made_ms, "files": m.files, "bytes": a.bytes, "env": a.env, "left_out": a.left_out }));
+            } else {
+                println!("A backup of {}, made {} ago: {} files, {}. All of them are as they were saved.", a.project.name, ago(a.made_ms), m.files, size(a.bytes / 1024));
+                println!("Add a new folder to restore it there.");
+            }
+            Ok(())
+        }
+        ["restore", file, folder] => {
+            let u = backup::unpack(&hosts, &store, &host, file, folder, &cancel)?;
+            if !u.starts.is_empty() && !trust {
+                backup::discard(&hosts, &u)?;
+                eprintln!("It brings along what starts programs, or decides which are started:");
+                u.starts.iter().for_each(|s| eprintln!("  {s}"));
+                return Err("nothing was restored. If you trust all of these, add --trust".to_string().into());
+            }
+            let (id, port) = backup::list(&store, &u)?;
+            if json {
+                let mut v = backup::as_json(&u);
+                (v["id"], v["port"]) = (json!(id), json!(port));
+                println!("{v}");
+                return Ok(());
+            }
+            println!("Restored {} as {id} ({}, port {port})", u.about.project.name, u.path());
+            u.links.iter().for_each(|l| println!("Left out, a link that leads out of the project or that this system refused: {l}"));
+            println!("Next: install its packages, then `uanops patches scan {id}`.");
+            Ok(())
+        }
+        _ => Err(Fail::Usage(format!("unknown or incomplete `projects {}` command", args[0]))),
+    }
+}
+
 pub fn projects(args: &[String]) -> Result<(), Fail> {
+    if args.first().is_some_and(|a| a == "backup" || a == "restore") {
+        return backup(args);
+    }
     let (mut words, mut json, mut with_status, mut host, mut from, mut production, mut all, mut trust) = (Vec::new(), false, false, HostId::Local, None, false, false, false);
     let mut given = BTreeMap::new();
     let mut it = args.iter();

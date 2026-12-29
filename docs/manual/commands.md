@@ -20,6 +20,29 @@ uanops projects browser <project>
 
 `projects import <file>` takes over the projects of the old HexOps, and `projects import --from wsl:<distro>` those registered with the UanOps inside a distro. Each folder is checked first. A project is left out if its Git settings start programs of their own, or if they cannot be checked, and UanOps says which and why. If you trust those folders, run the same command again with `--trust`.
 
+## Backing up a project
+
+```
+uanops projects backup <project>
+uanops projects backup <project> --to <folder> --yes
+uanops projects backup <project> --yes --zip --free
+uanops settings set backups <folder>
+uanops projects restore <file>
+uanops projects restore <file> <new folder>
+```
+
+A backup is for what Git does not have: commits you have not pushed, stashes, files that are not committed, and `.env` files. If all of that is pushed, your code is safe already. The first command shows what is only on this computer and what a backup would hold, and changes nothing.
+
+The backup is one `.tar.gz`, or a `.zip` with `--zip`. `settings set backup-format zip` makes that the usual one. Without `--to` it goes into the folder in your settings. It holds the project with all of Git, its settings and its update history. Installed packages and build output are left out, because they can be made again. `.env` files are in it and often hold passwords, so keep the file private, or add `--without-env`. UanOps reads the finished file back and compares every file. Databases in Docker are not in it.
+
+With `--free`, what was left out is deleted once the backup is checked, to free up space. Stop the project first, and install its packages before you start it again.
+
+If the project is a folder in a larger repository, add `--whole` to save all of that repository.
+
+`projects restore` with only a file checks it. With a new folder it restores the project there and adds it to the list, with its old port if that is free. Git settings and hooks that start programs are named first, and nothing is restored until you add `--trust`. Install its packages again before you start it.
+
+For a project in WSL, add `--host wsl:<distro>` when you restore it. The folder for the backup can also be one in Windows, such as `C:\Backups`. In the window all of this is under **Back up** and **Restore a backup**; see [Backing up and restoring](backup.md).
+
 ## Updates and security
 
 ```

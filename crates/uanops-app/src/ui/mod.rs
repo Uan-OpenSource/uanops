@@ -3,6 +3,7 @@
 //! Lime means action or selection, nothing else. Surfaces are flat with one-pixel borders.
 //! Every status carries a word, not only a colour.
 
+pub mod backup;
 mod browser;
 mod builds;
 mod checks;

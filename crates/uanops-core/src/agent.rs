@@ -94,6 +94,7 @@ fn dispatch(host: &impl Host, method: &str, p: Value, cancel: &Cancel) -> Result
         "read_file" => json!(host.read_file(&params::<Path>(p)?.path)?),
         "is_dir" => json!(host.is_dir(&params::<Path>(p)?.path)?),
         "files" => host.files(&params(p)?)?,
+        "pack" => host.pack(&params(p)?, cancel)?,
         "port_open" => json!(host.port_open(params::<Port>(p)?.port)?),
         "start" => json!(host.start(&params::<Service>(p)?)?),
         "stop" => {

@@ -2,6 +2,36 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
+## 0.1.35 - 2026-12-29
+
+### Fixed
+- A damaged backup is always noticed. Damage to the date of a file in a `.tar.gz` could go unseen. Folders, links and what a file may be used for are now compared too, not only the contents of files.
+
+## 0.1.34 - 2026-12-29
+
+### Security
+- Restoring a backup that someone else made: links in it can no longer lead out of the new folder by way of other links. UanOps now also asks about repositories further down, more Git settings, commands, variables that decide which programs run, and installed packages that come along. 0.1.33 was never public.
+
+### Changed
+- Before it saves, a backup names what it cannot hold: what links outside the project lead to, commits kept in another folder, and other working folders. Variables set in UanOps can be left out also when there is no `.env` file.
+- The project is compared once more after the backup was read back, so a change in the last moment is noticed.
+- **Free up space too** deletes only what that backup left out, and stops when you press Stop.
+- Commits made without a branch count as not pushed.
+
+### Fixed
+- A restored project no longer takes over the update history of one that was removed.
+- Pressing Back up during an update no longer makes the project look idle.
+
+## 0.1.33 - 2026-12-29
+
+### Added
+- **Back up** on a project's Overview saves all of it in one `.tar.gz` or `.zip`, also what Git does not have, such as stashes, files that are not committed and `.env` files. Every file is read back and compared. It can free up space afterwards.
+- **Restore a backup** on Add project brings it back in a new folder, and asks first when it holds programs that start by themselves.
+- Settings has the folder and the format for backups. The commands are `uanops projects backup` and `uanops projects restore`.
+
+### Changed
+- The page about commands names the newer ones.
+
 ## 0.1.32 - 2026-12-28
 
 ### Added

@@ -185,6 +185,9 @@ impl Host for AgentHost {
         // Emptying a large node_modules takes a while.
         self.call("files", json!(what), Duration::from_secs(300))
     }
+    fn pack(&self, what: &super::pack::Pack, cancel: &Cancel) -> Result<Value, String> {
+        self.call_cancellable("pack", json!(what), Duration::from_secs(4 * 3600), cancel)
+    }
     fn port_open(&self, port: u16) -> Result<bool, String> {
         self.call("port_open", json!({ "port": port }), MARGIN)
     }
