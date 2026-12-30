@@ -422,6 +422,12 @@ enum Msg {
     /// How many of how many tries of leaving out overrides are done, and what came of it.
     Trying(String, usize, usize),
     Needed(String, Result<uanops_core::needed::Checked, String>),
+    Copies(Vec<uanops_core::copies::Kept>),
+    /// Of the last copy: None when it is where it should be.
+    CopyTrouble(Option<String>),
+    Compared(String, Result<uanops_core::copies::Changes, String>),
+    CopyBack(Result<(uanops_core::copies::Changes, uanops_core::settings::Settings), String>),
+    Along(String, Cancel, Result<uanops_core::along::Along, String>),
     /// What a backup would hold, with the number of the look.
     BackupLook(u64, Result<Look, String>),
     /// The file, its size, what freeing space did, and the folder it was to go into.
@@ -522,6 +528,8 @@ enum Msg {
     Keeps,
     /// The answers about install scripts that hold for all projects.
     Answers(uanops_core::builds::Builds),
+    /// It did not start, because its packages are not installed.
+    Bare(String, Action),
     Reinstalled(String, Result<patches::Reinstalled, String>),
     Rescanned(String, Scan),
     Removed(String),
@@ -603,6 +611,8 @@ pub fn setup(s: &mut State, waker: Waker) {
     std::thread::spawn(move || watch_activity(&p));
     let (p, h) = (post.clone(), hosts.clone());
     std::thread::spawn(move || watch_silence(&p, &h));
+    let p = post.clone();
+    std::thread::spawn(move || keep_copies(&p));
     let unattended = Arc::new(Mutex::new(Cancel::default()));
     let (p, h, u) = (post.clone(), hosts.clone(), unattended.clone());
     std::thread::spawn(move || keep_schedule(&p, &h, &u));
@@ -963,6 +973,7 @@ fn apply(s: &mut State, m: Msg) {
             }
             refresh(s);
         }
+        Msg::Bare(id, what) => s.bare = Some((id, what)),
         Msg::Copied(distro, left) => {
             s.busy.remove(&distro);
             match left {
@@ -1367,10 +1378,23 @@ fn apply(s: &mut State, m: Msg) {
         }
         Msg::Reinstalled(id, r) => {
             s.patching.now.remove(&id);
-            s.busy.remove(&id);
+            let fresh = s.busy.remove(&id) == Some("Installing");
+            let start = s.start_after.remove(&id);
             match r {
-                Ok(r) => drop(s.patching.reinstalled.insert(id, r)),
-                Err(e) => drop(s.patching.failed.insert(id, ("Not reinstalled", capital(&e)))),
+                Ok(r) => {
+                    // Whoever cancelled the checks did not want to go on.
+                    if let Some(what) = start.filter(|_| !r.cut) && let Some(i) = s.apps.iter().position(|a| a.id == id) {
+                        act(s, i, what);
+                    }
+                    s.patching.reinstalled.insert(id, r);
+                }
+                Err(e) => {
+                    // Started from another tab, where the panel with the reason is not on the screen.
+                    if start.is_some() && let Some(a) = s.apps.iter().find(|a| a.id == id) {
+                        s.notice = Some(format!("Could not install the packages of {}: {e}", a.name));
+                    }
+                    s.patching.failed.insert(id, (if fresh { "Not installed" } else { "Not reinstalled" }, capital(&e)));
+                }
             }
             refresh(s);
         }
@@ -1378,7 +1402,37 @@ fn apply(s: &mut State, m: Msg) {
         Msg::Needed(id, r) => if let Some(x) = s.needed.get_mut(&id) {
             (x.at, x.answer, x.ticks) = (None, Some(r.map_err(|e| capital(&e))), Default::default());
         },
+        Msg::Copies(all) => (s.copies.busy, s.copies.all) = (false, all),
+        Msg::CopyTrouble(e) => s.copies.problem = e.map(|e| capital(&e)),
+        Msg::Compared(file, r) => {
+            s.copies.busy = false;
+            match r {
+                Ok(ch) => s.copies.ask = Some((file, ch)),
+                Err(e) => s.notice = Some(capital(&e)),
+            }
+        }
+        Msg::CopyBack(r) => {
+            (s.copies.busy, s.copies.ask) = (false, None);
+            match r {
+                Ok((ch, now)) => {
+                    (s.light, s.settings) = (now.light, now);
+                    let mut said = match ch.back.len() { 1 => "Restored: 1 project is back in the list.".to_string(), n => format!("Restored: {n} projects are back in the list.") };
+                    if !ch.enter.is_empty() { said += &format!(" To be entered again: {}.", ch.enter.join("; ")); }
+                    s.notice = Some(said.clone());
+                    s.said = Some(said);
+                    refresh(s);
+                }
+                Err(e) => s.notice = Some(format!("Could not restore the copy: {e}")),
+            }
+        }
+        // Closed or asked again meanwhile: then this is not the answer to it.
+        Msg::Along(id, asked, r) => if let Some(x) = s.along.get_mut(&id).filter(|_| !asked.is_set()) {
+            (x.busy, x.answer) = (false, Some(r.map_err(|e| capital(&e))));
+        },
         Msg::Rescanned(id, scan) => {
+            if s.along.get(&id).is_some_and(|x| matches!(&x.answer, Some(Ok(a)) if !x.busy && a.fingerprint != scan.fingerprint)) {
+                s.along.remove(&id);
+            }
             // The answers are about other files then.
             if s.needed.get(&id).is_some_and(|x| matches!(&x.answer, Some(Ok(c)) if x.at.is_none() && c.fingerprint != scan.fingerprint)) {
                 s.needed.remove(&id);
@@ -1704,7 +1758,30 @@ pub fn act(s: &mut State, i: usize, what: Action) {
     s.notice = None;
     let (post, hosts) = (link.post.clone(), link.hosts.clone());
     std::thread::spawn(move || {
-        let problem = store().and_then(|d| control::act(&hosts, &d, &p, what)).err().map(|e| format!("Could not {verb} {}: {e}", p.name));
+        let problem = store().and_then(|d| control::act(&hosts, &d, &p, what)).err();
+        if problem.as_deref() == Some(control::BARE) {
+            post.send(Msg::Bare(p.id.clone(), what));
+        }
+        let problem = problem.map(|e| format!("Could not {verb} {}: {e}", p.name));
+        post.send(Msg::Acted(p.id, problem));
+    });
+}
+
+/// Installs the packages of the project that did not start for want of them, then starts it.
+pub fn install_and_start(s: &mut State) {
+    let Some((id, what)) = s.bare.take() else { return };
+    s.notice = None;
+    let Some(i) = s.apps.iter().position(|a| a.id == id && !s.busy.contains_key(&a.id)) else { return };
+    // First, as it also says how to call it.
+    s.start_after.insert(id, what);
+    reinstall(s, i);
+}
+/// Stops telling of a server that ended by itself.
+pub fn dismiss_crash(s: &mut State, i: usize) {
+    let (Some(link), Some(p)) = (&s.link, s.apps.get(i).and_then(|a| a.project.clone())) else { return };
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    std::thread::spawn(move || {
+        let problem = store().and_then(|d| control::dismiss_crash(&hosts, &d, &p)).err().map(|e| format!("Could not dismiss that: {e}"));
         post.send(Msg::Acted(p.id, problem));
     });
 }
@@ -1763,7 +1840,7 @@ fn app(p: &Project, cats: &mut Vec<String>, status: Option<&Result<Status, Strin
                     a.starting = !s.port_open && v.uptime_ms < if v.production { SLOW_BUILD_MS } else { SLOW_START_MS };
                     a.silent = !s.port_open && !a.starting;
                 } else if !v.stopped && !s.port_open {
-                    a.crashed = Some(v.exit.map_or("Ended by itself".into(), |c| format!("Ended by itself with code {c}")));
+                    a.crashed = Some(crate::ui::Crash { code: v.exit, started: uptime(v.uptime_ms).to_lowercase() });
                 }
             }
             match &s.git {
@@ -1864,6 +1941,67 @@ pub fn mend(s: &mut State, i: usize, tool: &'static About, rule: Option<String>)
 pub const REMOVING: &str = "Removing overrides";
 pub fn drop_overrides(s: &mut State, i: usize, keys: Vec<String>) {
     alone(s, i, REMOVING, move |host, d, p, cancel, tell| patches::drop_overrides(host, d, p, &keys, cancel, tell));
+}
+/// Makes the copy of the day, also of a day that begins while UanOps is open.
+fn keep_copies(post: &Post) {
+    loop {
+        if let Ok(d) = store() {
+            match uanops_core::copies::daily(&d, uanops_core::packages::now_ms(), wake::offset_ms()) {
+                Ok(false) => {}
+                Ok(true) => { post.send(Msg::CopyTrouble(None)); }
+                Err(e) => { post.send(Msg::CopyTrouble(Some(e))); }
+            }
+            if !post.send(Msg::Copies(uanops_core::copies::list(&d).unwrap_or_default())) {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+fn with_copies(s: &mut State, work: impl FnOnce(&JsonStore) -> Msg + Send + 'static) {
+    let Some(link) = s.link.as_ref().filter(|_| !s.copies.busy) else { return };
+    let post = link.post.clone();
+    (s.copies.busy, s.notice) = (true, None);
+    std::thread::spawn(move || match store() {
+        Ok(d) => {
+            post.send(work(&d));
+            post.send(Msg::Copies(uanops_core::copies::list(&d).unwrap_or_default()));
+        }
+        Err(e) => { post.send(Msg::CopyTrouble(Some(e))); post.send(Msg::Copies(Vec::new())); }
+    });
+}
+pub fn make_copy(s: &mut State) {
+    with_copies(s, |d| Msg::CopyTrouble(uanops_core::copies::make(d, uanops_core::packages::now_ms()).err()));
+}
+/// Shows what restoring it would do, or closes that.
+pub fn compare_copy(s: &mut State, file: &str) {
+    if s.copies.ask.take().is_some_and(|(f, _)| f == file) {
+        return;
+    }
+    let file = file.to_string();
+    with_copies(s, move |d| Msg::Compared(file.clone(), uanops_core::copies::compare(d, &file)));
+}
+pub fn restore_copy(s: &mut State, file: &str) {
+    let file = file.to_string();
+    with_copies(s, move |d| {
+        let _one = SETTINGS.lock().unwrap();
+        Msg::CopyBack(uanops_core::copies::restore(d, &file, uanops_core::packages::now_ms()).and_then(|ch| Ok((ch, d.load_settings()?))))
+    });
+}
+pub fn show_copies(s: &mut State) {
+    s.notice = data_dir().and_then(|d| uanops_core::copies::folder(&d)).and_then(|f| crate::launch::reveal(&f)).err();
+}
+/// Looks at what comes along with the ticked updates. On a copy, so whatever else happens to the project can go on.
+pub fn comes_along(s: &mut State, i: usize) {
+    let (Some(link), Some(a)) = (&s.link, s.apps.get(i)) else { return };
+    let Some(p) = a.project.clone().filter(|p| s.along.get(&p.id).is_none_or(|x| !x.busy)) else { return };
+    let (updates, cancel) = (crate::ui::patch::chosen(s, a), Cancel::default());
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    s.along.insert(p.id.clone(), crate::ui::along::Looked { busy: true, answer: None, cancel: cancel.clone() });
+    std::thread::spawn(move || {
+        let r = hosts.get(&p.host).and_then(|h| uanops_core::along::look(h.as_ref(), &p, &updates, &cancel));
+        post.send(Msg::Along(p.id, cancel, r));
+    });
 }
 /// Finds out which overrides are still needed. On copies, so whatever else happens to the project can go on.
 pub fn try_overrides(s: &mut State, i: usize) {
@@ -2010,7 +2148,10 @@ pub fn reinstall(s: &mut State, i: usize) {
     s.patching.steps.remove(&p.id);
     s.patching.reinstalled.remove(&p.id);
     s.patching.now.insert(p.id.clone(), "Waiting for its turn".into());
-    s.busy.insert(p.id.clone(), "Reinstalling");
+    let bare = s.scans.get(&p.id).and_then(|r| r.as_ref().ok()).is_some_and(|c| c.bare) || s.start_after.contains_key(&p.id);
+    s.busy.insert(p.id.clone(), if bare { "Installing" } else { "Reinstalling" });
+    // The scan before it could not ask everything.
+    let anew = a.scan_problem.is_some();
     let (post, hosts, cancel) = (link.post.clone(), link.hosts.clone(), s.patching.cancel.clone());
     std::thread::spawn(move || {
         if !turn(&cancel) {
@@ -2026,7 +2167,7 @@ pub fn reinstall(s: &mut State, i: usize) {
                 });
             });
             // After a failure too: it may have installed some of them.
-            if let Ok(scan) = packages::scan_saved(host.as_ref(), &d, &p, false, &Cancel::default()) {
+            if let Ok(scan) = packages::scan_saved(host.as_ref(), &d, &p, anew && r.is_ok(), &Cancel::default()) {
                 post.send(Msg::Rescanned(p.id.clone(), scan));
             }
             r
@@ -2660,5 +2801,8 @@ mod tests {
         assert_eq!(look(false, false, false, 90_000), (false, false, false, true));
         assert_eq!(look(false, false, true, 90_000), (false, false, false, false));
         assert_eq!([uptime(5), uptime(125_000), uptime(3_720_000), uptime(100_000_000)], ["Under 1m", "2m", "1h 2m", "1d 3h"]);
+        let crash = |code| crate::ui::Crash { code, started: "2m".into() };
+        assert_eq!([crash(Some(7)).short(), crash(None).short()], ["Ended by itself with code 7", "Ended by itself"]);
+        assert_eq!(crash(Some(7)).full(), "The server ended by itself with code 7 (started 2m ago)");
     }
 }

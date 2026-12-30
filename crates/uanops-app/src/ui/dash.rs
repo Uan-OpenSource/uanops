@@ -141,7 +141,7 @@ fn jobs(s: &State, p: &Pal) -> Vec<Job> {
                 None => lost.push((e, vec![i])),
             }
         } else if let Some(e) = &x.crashed {
-            add(1, 1, "Crashed", p.bad, x.name.clone(), e.clone(), "Logs", Box::new(open(i, project::OUTPUT)));
+            add(1, 1, "Crashed", p.bad, x.name.clone(), e.short(), "Logs", Box::new(open(i, project::OUTPUT)));
         } else if x.silent {
             add(1, 0, "Port closed", p.warn, x.name.clone(), format!("Running for {}, but nothing answers on port {}", x.up, x.port), "Logs", Box::new(open(i, project::OUTPUT)));
         }

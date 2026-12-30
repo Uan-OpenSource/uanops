@@ -1,7 +1,11 @@
 """A small npm registry with invented packages, so that no test depends on what is published today."""
 import base64, gzip, hashlib, io, json, tarfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import unquote
+
+# The version of CVE Lite that UanOps installs.
+TRIED = json.loads((Path(__file__).resolve().parents[2] / 'crates/uanops-core/src/tools/cve-lite.lock.json').read_text())['packages']['node_modules/cve-lite-cli']['version']
 
 # `gull` 1.0.0 is vulnerable. `kelp` 1.1.0 no longer has `grow`, which a build may need.
 PACKAGES = {
@@ -12,12 +16,27 @@ PACKAGES = {
     'dune': {v: '' for v in ('1.0.0', '1.1.0', '1.2.0', '2.0.0')},
     'cove': {v: '' for v in ('1.0.0', '2.0.0')},
     'shore': {'1.0.0': ''},
-    # In place of CVE Lite, with a version that just came out.
-    'cve-lite-cli': {v: f"#!/usr/bin/env node\nconsole.log('{v}')\n" for v in ('1.50.0', '1.99.0')},
+    'swell': {v: '' for v in ('1.0.0', '1.0.1')},
+    'eddy': {v: '' for v in ('1.0.0', '1.1.0')},
+    'spray': {v: '' for v in ('1.0.0', '1.0.1')},
+    'squall': {v: '' for v in ('1.0.0', '1.0.1')},
+    # In place of CVE Lite: the version that UanOps installs, and one that just came out.
+    'cve-lite-cli': {v: f"#!/usr/bin/env node\nconsole.log('{v}')\n" for v in (TRIED, '1.99.0')},
 }
 BINS = {'cve-lite-cli': {'cve-lite': 'index.js'}}
 # What a package brings in: a vulnerable gull, and any kelp 1.
 BRINGS = {'shoal': {'gull': '1.0.0', 'kelp': '^1.0.0'}, 'shore': {'dune': '>=1.0.0', 'cove': '>=1.0.0'}}
+# Only the newer swell brings something along.
+BRINGS[('swell', '1.0.1')] = {'eddy': '^1.0.0'}
+# This one takes no older eddy, and squall brings the vulnerable gull.
+BRINGS[('spray', '1.0.1')] = {'eddy': '^1.1.0'}
+BRINGS[('squall', '1.0.1')] = {'gull': '1.0.0'}
+
+
+def brings(name, version):
+    return BRINGS.get((name, version), BRINGS.get(name, {}))
+
+
 ADVISORY = {'id': 1, 'url': 'https://github.com/advisories/GHSA-gull-gull-gull', 'title': 'Steals chips', 'severity': 'high',
             'vulnerable_versions': '<1.0.1', 'cwe': [], 'cvss': {'score': 7.5, 'vectorString': None}}
 
@@ -25,7 +44,7 @@ ADVISORY = {'id': 1, 'url': 'https://github.com/advisories/GHSA-gull-gull-gull',
 def tarball(name, version, code, script=None):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode='w') as t:
-        for path, text in (('package.json', json.dumps({'name': name, 'version': version, 'main': 'index.js', 'dependencies': BRINGS.get(name, {}), 'bin': BINS.get(name, {})} | ({'scripts': {'postinstall': 'node install.js'}} if script else {}))), ('index.js', code), ('install.js', script or '')):
+        for path, text in (('package.json', json.dumps({'name': name, 'version': version, 'main': 'index.js', 'dependencies': brings(name, version), 'bin': BINS.get(name, {})} | ({'scripts': {'postinstall': 'node install.js'}} if script else {}))), ('index.js', code), ('install.js', script or '')):
             info = tarfile.TarInfo(f'package/{path}')
             info.size = len(text)
             t.addfile(info, io.BytesIO(text.encode()))
@@ -90,7 +109,7 @@ class Registry:
         for v in PACKAGES[name]:
             path = f'/{name}/-/{name}-{v}.tgz'
             sha = base64.b64encode(hashlib.sha512(self.files[path]).digest()).decode()
-            versions[v] = {'name': name, 'version': v, 'main': 'index.js', 'dependencies': BRINGS.get(name, {}), 'bin': BINS.get(name, {}), 'dist': {'tarball': self.url + path, 'integrity': f'sha512-{sha}'}}
+            versions[v] = {'name': name, 'version': v, 'main': 'index.js', 'dependencies': brings(name, v), 'bin': BINS.get(name, {}), 'dist': {'tarball': self.url + path, 'integrity': f'sha512-{sha}'}}
             if path in self.scripts:
                 versions[v] |= {'hasInstallScript': True, 'scripts': {'postinstall': 'node install.js'}}
         return {'name': name, 'dist-tags': {'latest': list(versions)[-1]}, 'versions': versions, 'time': {v: self.times.get((name, v), '2020-01-01T00:00:00.000Z') for v in versions}}

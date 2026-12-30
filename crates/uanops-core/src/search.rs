@@ -136,7 +136,7 @@ mod tests {
     fn scan(at_days: u64, version: &str, cves: Option<&[&str]>) -> Scan {
         let dep = Dep { name: "ws".into(), version: Some(version.into()), range: None, dev: false, members: vec![] };
         let findings = cves.map(|cves| Finding { package: "ws".into(), severity: Severity::High, current: Some(version.into()), fix: Fix::Update { to: Some("2.0.0".into()) }, breaking: false, direct: false, via: vec![], holders: vec![],
-            advisories: vec![Advisory { title: "Bad".into(), severity: Severity::High, url: Some("https://github.com/advisories/GHSA-aaaa-bbbb-cccc".into()), cves: cves.iter().map(|c| c.to_string()).collect(), seen_by: vec![], likely: None, used: None }] });
+            advisories: vec![Advisory { title: "Bad".into(), severity: Severity::High, url: Some("https://github.com/advisories/GHSA-aaaa-bbbb-cccc".into()), cves: cves.iter().map(|c| c.to_string()).collect(), seen_by: vec![], likely: None, used: None, early: false }] });
         Scan { scanned_ms: at_days * ROUND_MS, deps: vec![dep], findings: findings.into_iter().collect(), ..Scan::default() }
     }
 

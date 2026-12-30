@@ -98,6 +98,8 @@ pub trait Gate: Sync {
     fn wrap(&self, host: &dyn Host, argv: &[String]) -> Result<Vec<String>, String>;
     /// What its choices in Settings are for it, as variables of the install.
     fn choices(&self, rules: &Rules) -> Vec<(String, String)>;
+    /// How old a version has to be before it lets it through.
+    fn hours(&self, rules: &Rules) -> u64;
     /// Why it stopped an install, from what that printed.
     fn stopped(&self, printed: &str, rules: &Rules) -> Option<String>;
     /// Which of these packages (name, version, release date) it would refuse for being too new, and until when.
@@ -399,8 +401,11 @@ impl Gate for SafeChain {
             .chain([("SAFE_CHAIN_NPM_CUSTOM_REGISTRIES".to_string(), (!rules.registries.is_empty()).then(|| list(&rules.registries)))])
             .filter_map(|(k, v)| Some((k, v?))).collect()
     }
+    fn hours(&self, rules: &Rules) -> u64 {
+        rules.age_hours.unwrap_or(48)
+    }
     fn stopped(&self, printed: &str, rules: &Rules) -> Option<String> {
-        let hours = rules.age_hours.unwrap_or(48);
+        let hours = self.hours(rules);
         let mut young = false;
         let (mut bad, mut new) = (BTreeSet::new(), BTreeSet::new());
         let mut list = 0;
@@ -497,7 +502,7 @@ static CVE_LITE: About = About {
     does: "Vulnerabilities, overrides",
     network: "Sends package names to osv.dev and npm",
     package: "cve-lite-cli",
-    version: "1.50.0",
+    version: "1.51.1",
     lock: include_str!("tools/cve-lite.lock.json"),
     bin: "cve-lite",
 };
@@ -730,16 +735,13 @@ impl CveLite {
         })?;
         Ok((v, record))
     }
-    fn once(&self, host: &dyn Host, p: &Project, cancel: &Cancel) -> Result<Report, Miss> {
+    /// Runs it once in a folder of its own: its report, what it said, and its record.
+    fn report(&self, host: &dyn Host, argv: Vec<String>, cancel: &Cancel) -> Result<(String, String, String), Miss> {
         const LIMIT: u64 = 120;
-        let bin = found(host, &CVE_LITE).map_err(Miss::Failed)?.ok_or(Miss::NotInstalled)?;
-        let (mut asks, base) = source(host, &p.rules).map_err(Miss::Failed)?;
-        // Both ask npm.
-        asks.extend(base.is_none().then_some(["--check-network", "--check-maintenance"]).into_iter().flatten().map(String::from));
         // It saves its report in the current folder, which must not be the project's.
         let folder: String = files::ask(host, &Files::Temp).map_err(Miss::Failed)?;
         // The project's own variables stay out of it: they may be secrets, and it does not need them.
-        let run = Run::new([&bin, &p.path, "--json", "--check-overrides", "--usage"].into_iter().map(String::from).chain(asks)).cwd(&folder).env(RECORD.0, format!("{folder}/{}", RECORD.1)).timeout(Duration::from_secs(LIMIT));
+        let run = Run::new(argv).cwd(&folder).env(RECORD.0, format!("{folder}/{}", RECORD.1)).timeout(Duration::from_secs(LIMIT));
         let report = host.run(&run, cancel).and_then(|out| {
             let names: Vec<String> = files::ask(host, &Files::Names { path: folder.clone() })?;
             let file = names.iter().find(|n| n.starts_with("cve-lite-scan-") && n.ends_with(".json"));
@@ -749,12 +751,30 @@ impl CveLite {
         let _ = files::remove(host, &folder);
         let (out, report, record) = report.map_err(Miss::Failed)?;
         match out.end {
-            End::TimedOut => return Err(Miss::Failed(format!("gave no answer in {LIMIT} s"))),
-            End::Cancelled => return Err(Miss::Failed("cancelled".into())),
-            End::Exited => {}
+            End::TimedOut => Err(Miss::Failed(format!("gave no answer in {LIMIT} s"))),
+            End::Cancelled => Err(Miss::Failed("cancelled".into())),
+            End::Exited => Ok((report, format!("{}{}", out.stdout, out.stderr), record)),
         }
+    }
+    fn once(&self, host: &dyn Host, p: &Project, cancel: &Cancel) -> Result<Report, Miss> {
+        let bin = found(host, &CVE_LITE).map_err(Miss::Failed)?.ok_or(Miss::NotInstalled)?;
+        let (asks, base) = source(host, &p.rules).map_err(Miss::Failed)?;
+        let argv = |more: &[&str]| [bin.as_str(), &p.path, "--json"].iter().chain(more).map(|a| a.to_string()).chain(asks.iter().cloned()).collect::<Vec<_>>();
+        let (report, said, record) = self.report(host, argv(if base.is_none() { &["--check-overrides", "--usage", "--check-network"] } else { &["--check-overrides", "--usage"] }), cancel)?;
+        // Which packages are given up, from npm. Asked by itself: together with `--check-network` it also asks GitHub about
+        // every package, which answers 60 times an hour. Two projects use that up, for this and for everything else.
+        let given_up = (base.is_none() && !report.trim().is_empty()).then(|| {
+            let (r, said, _) = self.report(host, argv(&["--check-maintenance"]), cancel)?;
+            read_cve_lite(&r, &said)?;
+            Ok(serde_json::from_str::<Value>(&r).unwrap_or_default()["maintenanceFindings"].take())
+        });
         // Its exit code also says whether it found something, so the report itself is what counts.
-        read_cve_lite(&report, &format!("{}{}", out.stdout, out.stderr)).map(|mut r| {
+        read_cve_lite(&report, &said).map(|mut r| {
+            match given_up {
+                Some(Ok(all)) => r.overrides.extend(maintenance(&all)),
+                Some(Err(Miss::Failed(e))) => r.gaps.push(format!("whether packages are still supported could not be checked: {e}")),
+                _ => {}
+            }
             let v: Value = serde_json::from_str(&report).unwrap_or_default();
             // In the order of the report, as they were read. CVE Lite fixes what it can for a whole rule at once, which could
             // not leave out a single one, so those cannot be marked.
@@ -880,6 +900,30 @@ pub fn paper(host: &dyn Host, p: &Project, what: Paper, cancel: &Cancel) -> Resu
     made
 }
 
+/// Every part of the report of CVE Lite, and whether UanOps passes it on. A part that is not here is new: then a scan says that
+/// something is missing, and `the_real_cve_lite_has_nothing_that_is_not_shown` fails until someone decides.
+const PARTS: &[(&str, bool)] = &[
+    ("complete", true), ("findings", true), ("diagnostics", true), ("warnings", true), ("skippedDependencies", true),
+    ("overrideFindings", true), ("maintenanceFindings", true), ("earlyCveFindings", true), ("earlyCveCheck", true),
+    // About the scan itself, or said again elsewhere. What was not read also makes it say that it is not complete.
+    ("projectPath", false), ("coverageKeys", false), ("scannedUnits", false), ("mode", false), ("source", false), ("registry", false), ("packageCount", false), ("findingCount", false),
+    ("status", false), ("suggestedFixCommands", false), ("gateReason", false), ("unevaluatedEpssCount", false), ("excludedDirectories", false), ("notes", false), ("unscannedFolders", false),
+    ("cliVersion", false), ("scannedAt", false), ("effectiveOptions", false), ("multiFolder", false), ("folders", false), ("devFilteredFolders", false), ("units", false),
+    ("pythonSuggestedFixCommands", false), ("notRushProjectFolders", false),
+    // Mostly because packages are not installed, which UanOps says itself.
+    ("skippedOverrideRules", false),
+    // What the project's own settings for CVE Lite accept.
+    ("acceptedFindings", false), ("acceptedFindingCount", false),
+    // Never asked for.
+    ("licenseFindings", false), ("licenseLimitedToDirectOnly", false),
+];
+/// What a newer CVE Lite found that this version of UanOps does not know of. Without this it would look as if nothing was found.
+fn unknown(v: &Value) -> Vec<String> {
+    let known = |k: &str| PARTS.iter().any(|(p, _)| *p == k);
+    v.as_object().into_iter().flatten().filter(|(k, v)| !known(k) && v.as_array().is_some_and(|a| a.iter().any(Value::is_object)))
+        .map(|(k, v)| format!("it reported something that this version of UanOps cannot show ({k}: {}). Look for a new version of UanOps", v.as_array().unwrap().len())).collect()
+}
+
 fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
     if report.trim().is_empty() {
         let said = said.trim();
@@ -904,8 +948,13 @@ fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
         }
         out.gaps.push(if why.is_empty() { "not everything could be checked".into() } else { why.join("; ") });
     }
+    if v["earlyCveCheck"]["ran"] == false {
+        out.gaps.push(format!("CVEs that are not in OSV yet were not looked up: {}", text(&v["earlyCveCheck"]["reason"]).unwrap_or_else(|| "it gave no reason".into())));
+    }
+    out.gaps.extend(unknown(&v));
+    let mut lost = 0;
     for f in findings {
-        let Some(package) = text(&f["package"]) else { continue };
+        let Some(package) = text(&f["package"]) else { lost += 1; continue };
         let current = text(&f["version"]);
         let direct = f["relationship"] == "direct";
         let fixed = text(&f["validatedFirstFixedVersion"]).or_else(|| text(&f["firstFixedVersion"]));
@@ -924,9 +973,11 @@ fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
                 seen_by: vec![CVE_LITE.name.into()],
                 // What only other packages use is not in the project's own files anyway.
                 used: f["usage"]["files"].as_array().filter(|_| direct).map(|a| a.iter().filter_map(text).collect()),
+                early: false,
             })
         }).collect();
         if advisories.is_empty() {
+            lost += 1;
             continue;
         }
         out.findings.push(Finding {
@@ -942,6 +993,12 @@ fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
             package, current, direct, advisories, holders: Vec::new(),
         });
     }
+    let early = early(&v["earlyCveFindings"]);
+    lost += v["earlyCveFindings"].as_array().map_or(0, Vec::len) - early.len();
+    if lost > 0 {
+        out.gaps.push(format!("{lost} of its findings could not be read. Look for a new version of UanOps"));
+    }
+    merge(&mut out.findings, early);
     for o in v["overrideFindings"].as_array().into_iter().flatten() {
         let (Some(rule), Some(package)) = (text(&o["ruleId"]), text(&o["package"]["name"])) else { continue };
         out.overrides.push(Hygiene {
@@ -953,7 +1010,40 @@ fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
             rule, package, reinstall: false, evidence: None,
         });
     }
-    for m in v["maintenanceFindings"].as_array().into_iter().flatten() {
+    out.overrides.extend(maintenance(&v["maintenanceFindings"]));
+    Ok(out)
+}
+/// CVEs that are published but not in OSV yet, which CVE Lite lists by themselves.
+fn early(all: &Value) -> Vec<Finding> {
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let mut out: Vec<Finding> = Vec::new();
+    for e in all.as_array().into_iter().flatten() {
+        let (Some(package), Some(cve)) = (text(&e["package"]["name"]), text(&e["cve"]).filter(|c| c.starts_with("CVE-"))) else { continue };
+        let (current, fixed, direct) = (text(&e["package"]["version"]), text(&e["fixVersion"]), e["direct"] == true);
+        // The summary can be cut off in the middle of a sentence.
+        let title = text(&e["summary"]).map_or_else(|| cve.clone(), |s| if s.ends_with(['.', '!', '?', '…']) { s } else { s + "…" });
+        let a = Advisory {
+            title, severity: Severity::parse(e["severity"].as_str().unwrap_or("")), url: Some(format!("https://www.cve.org/CVERecord?id={cve}")),
+            cves: vec![cve], seen_by: vec![CVE_LITE.name.into()], early: true, ..Advisory::default()
+        };
+        out.push(Finding {
+            severity: a.severity, advisories: vec![a],
+            breaking: e["majorUpgrade"] == true || matches!((&current, &fixed), (Some(c), Some(t)) if size(c, t) == Size::Major),
+            fix: match fixed {
+                None => Fix::None,
+                to if direct => Fix::Update { to },
+                to => Fix::Override { to },
+            },
+            via: e["paths"][0].as_array().map_or(Vec::new(), |p| p.iter().skip(1).filter_map(text).collect()),
+            package, current, direct, holders: Vec::new(),
+        });
+    }
+    out
+}
+fn maintenance(all: &Value) -> Vec<Hygiene> {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
+    let mut out = Vec::new();
+    for m in all.as_array().into_iter().flatten() {
         let (Some(rule), Some(package)) = (text(&m["ruleId"]), text(&m["package"]["name"])) else { continue };
         let mut says = Vec::new();
         if let Some(d) = text(&m["deprecated"]["message"]) {
@@ -963,21 +1053,23 @@ fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
         if !held.is_empty() {
             says.push(format!("{package} holds back a fix for {}. A new major version of {package} accepts it.", held.join(", ")));
         }
-        out.overrides.push(Hygiene {
+        out.push(Hygiene {
             message: "Package that is given up, or holds back a fix".into(), severity: Severity::parse(m["severity"].as_str().unwrap_or("")), details: says.join(" "),
             url: Some(format!("https://www.npmjs.com/package/{package}")), mend: None, rule, package, reinstall: false, evidence: None,
         });
     }
-    Ok(out)
+    out
 }
 
 /// Adds what a tool found: a vulnerability that is listed already is only marked as seen by it too.
+/// Only what was listed before counts: the same one in another version of the package stays a finding of its own.
 pub fn merge(findings: &mut Vec<Finding>, more: Vec<Finding>) {
+    let before = findings.len();
     for mut f in more {
         let known: Vec<Advisory> = std::mem::take(&mut f.advisories);
         for a in known {
             let mut met = false;
-            for b in findings.iter_mut().filter(|x| x.package == f.package).flat_map(|x| &mut x.advisories) {
+            for b in findings[..before].iter_mut().filter(|x| x.package == f.package).flat_map(|x| &mut x.advisories) {
                 if a.same(b) {
                     met = true;
                     b.add(&a);
@@ -1009,6 +1101,27 @@ mod tests {
           "overrideFindings": [{ "ruleId": "OA008", "severity": "high", "package": { "name": "postcss" }, "message": "Not applied", "details": "d", "references": ["https://x/OA008.md"] }] })
     }
 
+    #[test]
+    fn a_cve_that_osv_does_not_have_yet_counts() {
+        let one = |cve: &str, package: &str, version: &str, fix: Value, direct: bool| json!({ "cve": cve, "package": { "name": package, "version": version }, "severity": "high",
+            "fixVersion": fix, "majorUpgrade": true, "direct": direct, "paths": [["project", "gull", package]], "summary": "Crafted mail can" });
+        let v = json!({ "complete": true, "findings": [{ "package": "known", "version": "1.0.0", "relationship": "direct", "vulnerabilities": [{ "id": "GHSA-k", "aliases": ["CVE-9"], "summary": "Known", "severity": "low" }] }],
+            "earlyCveFindings": [one("CVE-1", "dune", "1.0.0", json!("2.0.0"), true), one("CVE-2", "reef", "2.3.2", Value::Null, false), one("CVE-2", "reef", "4.0.4", Value::Null, false),
+                one("CVE-3", "cove", "1.0.0", json!("2.0.0"), false), one("CVE-9", "known", "1.0.0", Value::Null, true), json!({ "cve": "odd" })] });
+        let r = read_cve_lite(&v.to_string(), "").unwrap();
+        let mut all = vec![];
+        merge(&mut all, r.findings);
+        let brief: Vec<_> = all.iter().map(|f| (f.package.as_str(), f.current.as_deref().unwrap(), f.advisories[0].early, f.advisories[0].number().unwrap())).collect();
+        assert_eq!(brief, [("known", "1.0.0", false, "GHSA-k"), ("dune", "1.0.0", true, "CVE-1"), ("reef", "2.3.2", true, "CVE-2"), ("reef", "4.0.4", true, "CVE-2"), ("cove", "1.0.0", true, "CVE-3")]);
+        assert_eq!((&all[1].fix, all[1].breaking, all[1].severity, all[1].advisories[0].title.as_str()), (&Fix::Update { to: Some("2.0.0".into()) }, true, Severity::High, "Crafted mail can…"));
+        assert_eq!((&all[2].fix, all[2].via.join(">")), (&Fix::None, "gull>reef".into()));
+        assert_eq!(all[4].fix, Fix::Override { to: Some("2.0.0".into()) });
+        // Once the audit knows it too, it is no longer called new.
+        let audit = Finding { advisories: vec![Advisory { cves: vec!["CVE-1".into()], seen_by: vec!["npm audit".into()], ..Default::default() }], ..all[1].clone() };
+        let mut both = vec![audit];
+        merge(&mut both, vec![all[1].clone()]);
+        assert_eq!((both.len(), both[0].advisories[0].early, both[0].advisories[0].seen_by.len()), (1, false, 2));
+    }
     #[test]
     fn a_report_is_read_and_joins_what_is_known() {
         let r = read_cve_lite(&report().to_string(), "").unwrap();
@@ -1148,17 +1261,18 @@ mod tests {
 
     #[test]
     fn a_newer_version_has_to_be_two_days_old() {
+        // Far above every real version, so that none of them ever gets between.
         let day = |d: u32| format!("2026-12-{d:02}T00:00:00.000Z");
         let now = crate::notices::ms(&day(20)).unwrap();
-        let v = json!({ "versions": { "1.50.0": {}, "1.51.0": {}, "1.52.0": { "deprecated": "broken" }, "1.53.0": {}, "2.0.0-beta.1": {} },
-            "time": { "1.50.0": day(1), "1.51.0": day(10), "1.52.0": day(11), "1.53.0": day(19), "2.0.0-beta.1": day(2) } });
-        let x = Soon { version: "1.53.0".into(), out_ms: crate::notices::ms(&day(19)).unwrap() };
+        let v = json!({ "versions": { "91.50.0": {}, "91.51.0": {}, "91.52.0": { "deprecated": "broken" }, "91.53.0": {}, "92.0.0-beta.1": {} },
+            "time": { "91.50.0": day(1), "91.51.0": day(10), "91.52.0": day(11), "91.53.0": day(19), "92.0.0-beta.1": day(2) } });
+        let x = Soon { version: "91.53.0".into(), out_ms: crate::notices::ms(&day(19)).unwrap() };
         assert_eq!(x.from_ms(), crate::notices::ms(&day(21)).unwrap());
         let soon = Some(x);
-        assert_eq!(pick(&v, &CVE_LITE, "1.49.0", now), Newer { to: Some("1.51.0".into()), soon: soon.clone() });
-        assert_eq!(pick(&v, &CVE_LITE, "1.51.0", now), Newer { to: None, soon }, "what is too new is said, not hidden");
-        assert_eq!(pick(&v, &CVE_LITE, "1.51.0", crate::notices::ms(&day(21)).unwrap()), Newer { to: Some("1.53.0".into()), soon: None });
-        assert_eq!(pick(&v, &CVE_LITE, "1.53.0", now), Newer::default());
+        assert_eq!(pick(&v, &CVE_LITE, "1.49.0", now), Newer { to: Some("91.51.0".into()), soon: soon.clone() });
+        assert_eq!(pick(&v, &CVE_LITE, "91.51.0", now), Newer { to: None, soon }, "what is too new is said, not hidden");
+        assert_eq!(pick(&v, &CVE_LITE, "91.51.0", crate::notices::ms(&day(21)).unwrap()), Newer { to: Some("91.53.0".into()), soon: None });
+        assert_eq!(pick(&v, &CVE_LITE, "91.53.0", now), Newer::default());
         assert_eq!(pick(&json!({}), &CVE_LITE, "1.49.0", now).to.as_deref(), Some(CVE_LITE.version), "the one this UanOps was tried with needs no wait");
     }
 
@@ -1236,7 +1350,7 @@ mod tests {
         std::fs::write(at("app/package.json"), "{}").unwrap();
         // Writes down what it was asked, and leaves half a file behind when it is cut off.
         std::fs::write(&bin, format!(r#"#!/bin/sh
-echo "$*" > '{asked}'
+echo "$*" >> '{asked}'
 if [ "$1" = advisories ]; then
   if [ -e '{cut}' ]; then touch "${{4%/*}}/.advisories.db.tmp-1-x"; echo 'Error: no space left'; exit 1; fi
   echo new > "$4"; exit
@@ -1248,20 +1362,25 @@ echo '{{"complete":true,"findings":[]}}' > cve-lite-scan-1.json
         let p: Project = serde_json::from_value(json!({ "id": "app", "name": "A", "path": at("app"), "port": 1, "category": "X" })).unwrap();
         let (host, store, go) = (LocalHost::at(&tmp.0), JsonStore::new(at("data")), Cancel::default());
         let asked = || std::fs::read_to_string(at("asked")).unwrap();
+        let anew = || std::fs::write(at("asked"), "").unwrap();
         let set = |n: &str, v: &str| { change(&store, &Change::parse(n, v).unwrap()).unwrap(); };
         store.save_scan("app", &Scan { path: p.path.clone(), manager: "npm".into(), fingerprint: crate::packages::look(&host, &p.path).unwrap().0, tools: [("cve-lite".to_string(), Fared::Ran)].into(), ..Default::default() }).unwrap();
         let run = || scan_with(&host, &store, &p, "cve-lite", &go);
 
         assert_eq!((run().unwrap().base, asked().contains("--check-network"), asked().contains("offline")), (None, true, false));
+        // Together they make it ask GitHub about every package.
+        assert!(asked().contains("--check-maintenance") && asked().lines().all(|l| !(l.contains("--check-network") && l.contains("--check-maintenance"))), "{}", asked());
+        anew();
         set("cve-lite-server", "https://osv.example.com/");
         assert_eq!(run().unwrap().server, "https://osv.example.com");
-        assert!(asked().contains("--osv-url https://osv.example.com --allow"));
+        assert_eq!(asked().matches("--osv-url https://osv.example.com --allow").count(), 2, "both ask there");
 
         set("cve-lite-offline", "on");
         assert!(run().unwrap_err().contains("Download database"), "it does not quietly ask online");
         assert_eq!(base(&host).unwrap(), None);
         update_base(&host, &go).unwrap();
         let first = base(&host).unwrap().unwrap();
+        anew();
         let s = run().unwrap();
         assert_eq!((s.base, s.server.as_str()), (Some(first), ""));
         assert!(asked().contains("--offline-db") && !asked().contains("--check-network") && !asked().contains("osv.example"), "{}", asked());
@@ -1290,6 +1409,77 @@ echo '{{"complete":true,"findings":[]}}' > cve-lite-scan-1.json
         let rules = equipped(&store, &p).unwrap().rules;
         assert_eq!(SafeChain.choices(&rules), [("SAFE_CHAIN_MINIMUM_PACKAGE_AGE_HOURS".to_string(), "168".to_string()), ("SAFE_CHAIN_MINIMUM_PACKAGE_AGE_EXCLUSIONS".into(), "@own/*,left-pad".into())]);
         assert!(SafeChain.stopped("Safe-chain: blocked 1 direct package download request(s) due to minimum package age:\n - next@16.9.0 (https://x)", &rules).unwrap().contains("168 hours"));
+    }
+
+    #[test]
+    fn what_cve_lite_says_that_cannot_be_shown_is_never_silent() {
+        let gaps = |more: &str| read_cve_lite(&format!(r#"{{"complete":true,"findings":[]{more}}}"#), "").unwrap().gaps;
+        assert!(gaps("").is_empty() && gaps(r#","acceptedFindings":[{"package":"kelp"}],"newNumber":3,"newList":["a"],"newFindings":[]"#).is_empty());
+        assert_eq!(gaps(r#","secretFindings":[{"file":"a"},{"file":"b"}]"#), ["it reported something that this version of UanOps cannot show (secretFindings: 2). Look for a new version of UanOps"]);
+        assert_eq!(gaps(r#","earlyCveCheck":{"ran":false,"reason":"could not load the feed (fetch failed)"}"#), ["CVEs that are not in OSV yet were not looked up: could not load the feed (fetch failed)"]);
+        assert_eq!(gaps(r#","earlyCveFindings":[{"name":"kelp","id":"CVE-2026-1"}]"#), ["1 of its findings could not be read. Look for a new version of UanOps"]);
+        let odd = read_cve_lite(r#"{"complete":true,"findings":[{"name":"kelp"},{"package":"kelp","version":"1.0.0","vulnerabilities":[]}]}"#, "").unwrap();
+        assert_eq!((odd.findings.len(), odd.gaps.len()), (0, 1), "{:?}", odd.gaps);
+    }
+
+    /// The newest one from npm that is old enough, on a project with something of every kind: all it reports has to be in what
+    /// UanOps shows. `UANOPS_TEST_CVE_LITE=1.51.1` tries another version.
+    #[test]
+    #[ignore = "installs from npm and asks OSV"]
+    fn the_real_cve_lite_has_nothing_that_is_not_shown() {
+        let tmp = TempDir::new();
+        let (host, go) = (LocalHost::at(&tmp.0), Cancel::default());
+        let app = tmp.0.join("app");
+        // Known for long, found early, given up, and an override that is lower than what is safe.
+        let packages = [("lodash", "4.17.4"), ("postal-mime", "2.7.6"), ("picomatch", "4.0.4"), ("request", "2.88.2"), ("minimist", "1.2.0")];
+        let wants: serde_json::Map<String, Value> = packages.iter().map(|(n, v)| (n.to_string(), json!(v))).collect();
+        let mut locked = serde_json::Map::from_iter([(String::new(), json!({ "name": "a", "version": "1.0.0", "dependencies": wants }))]);
+        for (n, v) in packages {
+            locked.insert(format!("node_modules/{n}"), json!({ "version": v, "resolved": format!("https://registry.npmjs.org/{n}/-/{n}-{v}.tgz") }));
+            std::fs::create_dir_all(app.join("node_modules").join(n)).unwrap();
+            std::fs::write(app.join("node_modules").join(n).join("package.json"), json!({ "name": n, "version": v }).to_string()).unwrap();
+        }
+        std::fs::write(app.join("package.json"), json!({ "name": "a", "version": "1.0.0", "dependencies": wants, "overrides": { "minimist": "1.2.0", "nobody-uses-this": "1.0.0" } }).to_string()).unwrap();
+        std::fs::write(app.join("package-lock.json"), json!({ "name": "a", "version": "1.0.0", "lockfileVersion": 3, "packages": locked }).to_string()).unwrap();
+        install(&host, &CVE_LITE, &go).unwrap();
+        let version = std::env::var("UANOPS_TEST_CVE_LITE").ok().or_else(|| newer(&host, &CVE_LITE, CVE_LITE.version, &go).unwrap().to).unwrap_or_else(|| CVE_LITE.version.into());
+        if version != CVE_LITE.version {
+            update(&host, &CVE_LITE, &version, &go).unwrap();
+        }
+        let p: Project = serde_json::from_value(json!({ "id": "app", "name": "A", "path": app, "port": 1, "category": "X" })).unwrap();
+        let shown = CveLite.scan(&host, &p, &go).unwrap();
+        assert!(shown.gaps.is_empty(), "{:?}", shown.gaps);
+        let bin = found(&host, &CVE_LITE).unwrap().unwrap();
+        let ask = |more: &[&str]| -> Value {
+            let argv = [bin.as_str(), &p.path, "--json"].iter().chain(more).map(|a| a.to_string()).collect();
+            serde_json::from_str(&CveLite.report(&host, argv, &go).unwrap().0).unwrap()
+        };
+        let (all, given_up) = (ask(&["--check-overrides", "--usage", "--check-network"]), ask(&["--check-maintenance"]));
+        for v in [&all, &given_up] {
+            let new: Vec<&String> = v.as_object().unwrap().keys().filter(|k| !PARTS.iter().any(|(p, _)| p == k)).collect();
+            assert!(new.is_empty(), "CVE Lite {version} reports {new:?}: show it, or say in PARTS why not");
+        }
+        let rows = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let is = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let has = |package: &str, version: &str, id: &str| shown.findings.iter().any(|f| f.package == package && f.current.as_deref() == Some(version)
+            && f.advisories.iter().any(|a| a.cves.iter().any(|c| c == id) || a.url.as_deref().is_some_and(|u| u.ends_with(id))));
+        let mut seen = 0;
+        for f in rows(&all["findings"]) {
+            for a in rows(&f["vulnerabilities"]) {
+                assert!(has(&is(&f["package"]), &is(&f["version"]), &is(&a["id"])), "not shown: {} in {}", a["id"], f["package"]);
+                seen += 1;
+            }
+        }
+        for e in rows(&all["earlyCveFindings"]) {
+            assert!(has(&is(&e["package"]["name"]), &is(&e["package"]["version"]), &is(&e["cve"])), "not shown: {} in {}", e["cve"], e["package"]["name"]);
+        }
+        let notes: Vec<Value> = [rows(&all["overrideFindings"]), rows(&given_up["maintenanceFindings"])].concat();
+        for o in &notes {
+            assert!(shown.overrides.iter().any(|h| o["ruleId"] == h.rule.as_str() && o["package"]["name"] == h.package.as_str()), "not shown: {} about {}", o["ruleId"], o["package"]["name"]);
+        }
+        // Early ones move to the other list once OSV has them, so they are asked for wherever they are. Older versions do not look for them.
+        assert!(seen > 0 && (crate::packages::compare(&version, "1.51.0").is_lt() || shown.findings.iter().any(|f| f.package == "postal-mime")), "{seen}");
+        assert!(!rows(&all["overrideFindings"]).is_empty() && notes.iter().any(|o| o["package"]["name"] == "request"), "{notes:?}");
     }
 
     /// The real one, on a database of half a gigabyte: `cargo test -- --ignored the_real_database`.

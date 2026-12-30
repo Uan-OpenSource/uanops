@@ -4,7 +4,7 @@ use uanops_core::alarms::{self, Mark, sorted};
 use uanops_core::control::Setting;
 use uanops_core::tools::{About, Fared, Hygiene, Paper, SCANNERS};
 use super::live::{ago, capital, count, method, severity_color};
-use super::project::PACKAGES;
+use super::project::{PACKAGES, scroll};
 use super::table::{cell, sort, th, words};
 use super::*;
 use super::patch::{blocked, fix, plain_fixes};
@@ -95,12 +95,16 @@ fn mender(s: &State, scan: Option<&Scan>) -> Option<&'static About> {
 }
 
 pub(super) fn view(s: &State, x: &App, p: &Pal) -> El {
-    let main = if s.open.recorded && let Some(t) = keeper(s) { record(s, Some(t), "", p) } else { table(s, x, p) };
+    let main = if s.open.recorded && let Some(t) = keeper(s) {
+        record(s, Some(t), "", p).h_full()
+    } else {
+        // Each as high as what is in it. Together too high, both scroll.
+        col().w(0.0).grow(1.0).shrink().h_full().gap(12.0).child(table(s, x, p)).child(overrides(s, x, p).min_h(200.0).grow(1.0))
+    };
     if table::narrow() {
-        let half = |e: El| e.w(0.0).grow(1.0).shrink();
-        return col().gap(12.0).child(main.min_h(160.0)).child(row().gap(12.0).items_start().child(half(looked(s, x, p))).child(half(overrides(s, x, p))));
+        return scroll(col().gap(12.0).child(if s.open.recorded { main.h(420.0).min_h(420.0) } else { col().gap(12.0).child(table(s, x, p)).child(overrides(s, x, p)) }).child(looked(s, x, p)));
     }
-    row().gap(12.0).items_start().child(main.h_full()).child(col().w(340.0).h_full().gap(12.0).child(looked(s, x, p)).child(overrides(s, x, p)))
+    row().gap(12.0).items_start().child(main).child(col().w(340.0).h_full().gap(12.0).child(looked(s, x, p)))
 }
 
 fn table(s: &State, x: &App, p: &Pal) -> El {
@@ -126,6 +130,8 @@ fn table(s: &State, x: &App, p: &Pal) -> El {
         }, p.muted)));
     }
     let many = all.len();
+    // Its title, the headings, a few rows and the foot stay in view beside a long list of overrides.
+    let low = 66.0 + 34.0 * many.clamp(1, 3) as f32 + if many > 0 { 62.0 } else { 0.0 };
     for (n, (f, a)) in all.into_iter().enumerate() {
         let one = Problem { package: f.package.clone(), advisory: a.clone(), projects: vec![] };
         let (key, on) = (one.key(), s.problem.as_ref() == Some(&one.key()));
@@ -134,16 +140,17 @@ fn table(s: &State, x: &App, p: &Pal) -> El {
             .focusable(true).role("button").label(one.title()).on_press(move |s: &mut State| s.problem = if on { None } else { Some(key.clone()) })
             .children(cell(w[0], chip(capital(a.severity.word()), severity_color(a.severity, p))))
             .child(t(one.title(), inter(13.5, 500.0), p.text).w(0.0).grow(1.0).shrink().truncate())
+            .children(a.early.then(|| chip("New".into(), p.warn)))
             .child(body(format!("{} {}", f.package, f.current.as_deref().unwrap_or("")), p.text).w(w[1]).min_w(w[1]).truncate())
             .child(body(fix, if tone { p.warn } else { p.text }).w(w[2]).min_w(w[2]).truncate()))
             .children(on.then(|| more(s, x, f, &one, p)));
     }
     let h = |c: usize, label: &'static str, down: bool| th(s, "safety", c, label, down, p);
-    panel("Vulnerabilities", &if many > 0 { many.to_string() } else { String::new() }, p).min_h(0.0).grow(1.0).shrink()
+    panel("Vulnerabilities", &if many > 0 { many.to_string() } else { String::new() }, p).shrink().min_h(low)
         .children(super::live::incomplete(s, x, p))
         .child(row().h(28.0).px(14.0).gap(12.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line).children(cell(w[0], h(0, "Severity", true))).child(row().w(0.0).grow(1.0).shrink().child(h(1, "Problem", false)))
             .children(cell(w[1], h(2, "Package", false))).children(cell(w[2], h(3, "Fixed in", false))))
-        .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows))
+        .child(col().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows))
         .children((many > 0).then(|| mending(s, x, p)))
 }
 /// What can be fixed right here, and what needs a decision first.
@@ -183,6 +190,11 @@ fn fixed(s: &State, x: &App, f: &Finding) -> (String, bool) {
 fn more(s: &State, x: &App, f: &Finding, one: &Problem, p: &Pal) -> El {
     let a = &one.advisory;
     let mut says = Vec::new();
+    if a.early {
+        // Its title is a whole sentence, which the row cuts off.
+        says.push(("About", one.title()));
+        says.push(("New", "Published as a CVE, but not in the OSV database yet. Other tools may not know it.".to_string()));
+    }
     if f.direct {
         says.push(("Comes in", "Asked for by this project".to_string()));
     } else if !f.via.is_empty() {
@@ -305,9 +317,14 @@ pub(super) fn record(s: &State, tool: Option<&'static About>, find: &str, p: &Pa
 fn overrides(s: &State, x: &App, p: &Pal) -> El {
     let scan = scan_of(s, x);
     let forced = scan.map_or(0, |c| c.overrides.len());
-    let out = panel("Overrides and upkeep", &count(forced, "forced version", "forced versions"), p).min_h(0.0).shrink();
     let mut rules: Vec<(&Hygiene, Vec<&Hygiene>)> = Vec::new();
     let (counted, not) = told(s, x, scan);
+    let tried = needed::written(s, x);
+    let all = (!counted.is_empty() || !tried.is_empty()).then(|| {
+        let text = super::copy::overrides(x, scan, &counted, &tried);
+        copy("cp-overrides", s, "Copy all", "Copy everything about the overrides", p, move |_| text.clone())
+    });
+    let out = panel_with("Overrides and upkeep", &count(forced, "forced version", "forced versions"), all, p).min_h(0.0).shrink();
     let fixable = counted.iter().filter(|h| h.mend.is_some()).count();
     for h in counted {
         match rules.iter_mut().find(|(first, _)| first.rule == h.rule) {
@@ -337,12 +354,14 @@ fn overrides(s: &State, x: &App, p: &Pal) -> El {
         let on = s.problem.as_ref() == Some(&key);
         let mut names: Vec<&str> = all.iter().map(|h| h.package.as_str()).collect();
         names.dedup();
+        let text = super::copy::overrides(x, scan, &all, "");
         // A remark in brackets is about one package, not about the rule.
         let title = first.message.split(" (").next().unwrap_or_default().to_string();
         list = list.child(col().key(key.clone()).px(14.0).py(9.0).gap(4.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).fill(if on { p.tint } else { p.surface }).hover(p.muted.alpha(0.14))
             .focusable(true).role("button").label(title.clone()).on_press(move |s: &mut State| s.problem = if on { None } else { Some(key.clone()) })
-            .child(row().gap(10.0).items_center().child(t(first.rule.clone(), SMALL, p.muted).grow(1.0)).child(chip(capital(worst(&all).word()), severity_color(worst(&all), p))))
-            .child(body(title, p.text).w(310.0).wrap()).child(t(names.join(", "), SMALL, p.muted).w(310.0).wrap()));
+            .child(row().gap(12.0).items_start().children(cell(84.0, chip(capital(worst(&all).word()), severity_color(worst(&all), p))))
+                .child(col().w(0.0).grow(1.0).shrink().gap(3.0).child(t(title, inter(13.5, 500.0), p.text).w_full().wrap()).child(t(names.join(", "), SMALL, p.muted).w_full().wrap()))
+                .child(t(first.rule.clone(), SMALL, p.muted))));
         if on {
             let read = first.url.clone().map(|url| link("read-rule".into(), "Read about it", p).on_press(move |s: &mut State| s.notice = crate::launch::page(&url).err()));
             let n = all.iter().filter(|h| h.mend.is_some()).count();
@@ -351,8 +370,10 @@ fn overrides(s: &State, x: &App, p: &Pal) -> El {
             let again = (n == 0 && all.iter().any(|h| h.reinstall) && blocked(s, x).is_none()).then(|| link("fix-reinstall".into(), "Reinstall packages", p).on_press(move |s: &mut State| { s.tab = PACKAGES; crate::live::reinstall(s, i) }));
             // Never leave a person looking for a button that is not there.
             let why = if n > 0 || again.is_some() || all.iter().all(|h| h.evidence.as_ref().is_some_and(|e| e.proven)) { None } else { blocked(s, x).filter(|_| all.iter().any(|h| h.mend.is_some() || h.reinstall)).or(Some("There is no button for this one, because it needs a choice only you can make.")) };
-            list = list.child(col().px(14.0).pb(11.0).gap(8.0).fill(p.tint).children(all.iter().filter(|h| !h.details.is_empty()).map(|h| body(h.details.clone(), p.text).w(310.0).wrap()))
-                .children(all.iter().filter_map(|h| Some(t(format!("Fix for {}: {}", h.package, h.mend.as_ref()?), SMALL, p.muted).w(310.0).wrap()))).children(why.map(|w| t(w, SMALL, p.muted).w(310.0).wrap())).children(all.iter().filter_map(|h| doubt(s, i, h, p))).child(row().gap(16.0).children(only).children(again).children(read)));
+            list = list.child(col().pl(110.0).pr(14.0).pb(11.0).gap(8.0).fill(p.tint).children(all.iter().filter(|h| !h.details.is_empty()).map(|h| body(h.details.clone(), p.text).w_full().wrap()))
+                .children(all.iter().filter_map(|h| Some(t(format!("Fix for {}: {}", h.package, h.mend.as_ref()?), SMALL, p.muted).w_full().wrap()))).children(why.map(|w| t(w, SMALL, p.muted).w_full().wrap()))
+                // Above what can be called a false alarm: below, they would slide under "Mark it" as its form opens, and take a quick press.
+                .child(row().gap(16.0).children(only).children(again).child(copy("cp-override", s, "Copy", "Copy what this rule found", p, move |_| text.clone())).children(read)).children(all.iter().filter_map(|h| doubt(s, i, h, p))));
         }
     }
     if !not.is_empty() {
@@ -360,8 +381,8 @@ fn overrides(s: &State, x: &App, p: &Pal) -> El {
         for (h, m) in not {
             let (rule, package, key) = (m.rule.clone(), m.package.clone(), m.key.clone());
             list = list.child(col().px(14.0).py(9.0).gap(5.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-                .child(t(format!("{}, {}", m.rule, m.key), SMALL, p.muted).w(310.0).wrap())
-                .children((!m.reason.is_empty()).then(|| body(m.reason.clone(), p.text).w(310.0).wrap()))
+                .child(t(format!("{}, {}", m.rule, m.key), SMALL, p.muted).w_full().wrap())
+                .children((!m.reason.is_empty()).then(|| body(m.reason.clone(), p.text).w_full().wrap()))
                 .children(alarms::report(h, &m.reason).map(|r| report(s, h, r, p)))
                 .child(row().child(link(format!("real-{}", id(h)), "Count it again", p).on_press(move |s: &mut State| set(s, i, Setting::RealAlarm(rule.clone(), package.clone(), key.clone()))))));
         }
@@ -377,10 +398,10 @@ fn id(h: &Hygiene) -> String {
 fn doubt(s: &State, i: usize, h: &Hygiene, p: &Pal) -> Option<El> {
     let e = h.evidence.as_ref()?;
     let key = id(h);
-    let small = |x: String| t(x, SMALL, p.muted).w(310.0).wrap();
+    let small = |x: String| t(x, SMALL, p.muted).w_full().wrap();
     let mut out = col().gap(6.0).child(small(format!("{} is forced to {}. In the lockfile: {}.", e.key, e.to, if e.copies.is_empty() { "none".into() } else { e.copies.join(", ") })));
     if e.proven {
-        out = out.child(body("This looks like a false alarm: the versions it complains of are not the ones this override is about, and the others are right.", p.text).w(310.0).wrap());
+        out = out.child(body("This looks like a false alarm: the versions it complains of are not the ones this override is about, and the others are right.", p.text).w_full().wrap());
     }
     if s.alarm.0 != key {
         let open = key.clone();

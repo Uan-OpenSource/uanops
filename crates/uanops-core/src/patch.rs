@@ -1,6 +1,7 @@
 //! Applying updates to one project, in its own folder. That folder is the development environment: a patch is
 //! installed and checked there, can be tried there, and is committed or undone afterwards, when a person says so.
 //! Patching several projects is this, once for each.
+use crate::along;
 use crate::builds::{self, Built, Rule};
 use crate::events::{Area, How, note, told};
 use crate::stale::{MARK, Stale, locked, stale};
@@ -426,7 +427,7 @@ fn keep_fitting(host: &dyn Host, p: &Project, pkg: &Value, changed: &[String]) -
 /// Splits off the updates that need a version the gate finds too new: one of them would stop the whole install.
 /// A routine one goes to the newest version that is old enough instead, when there is one that is fine.
 /// What cannot be looked up stays in, for the gate to judge.
-fn hold_back(host: &dyn Host, p: &Project, gate: Option<&dyn Gate>, wait: Option<&(u64, Vec<String>)>, updates: &[Update], cancel: &Cancel) -> Result<(Vec<Update>, Vec<Skipped>), String> {
+pub(crate) fn hold_back(host: &dyn Host, p: &Project, gate: Option<&dyn Gate>, wait: Option<&(u64, Vec<String>)>, updates: &[Update], cancel: &Cancel) -> Result<(Vec<Update>, Vec<Skipped>), String> {
     let wanted: Vec<Vec<Change>> = updates.iter().map(change).collect::<Result<_, _>>()?;
     let names: Vec<&str> = wanted.iter().flatten().map(|c| c.package.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
     let settled = managers::settled(host, &p.path);
@@ -793,8 +794,21 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
     let mut skipped = Vec::new();
     if matches!(what, What::Updates(_)) && (gate.is_some() || wait.is_some()) {
         say("Looking for versions that are too new");
-        let keep;
-        (keep, skipped) = hold_back(host, p, gate, wait.as_ref(), updates, cancel)?;
+        let mut left;
+        (left, skipped) = hold_back(host, p, gate, wait.as_ref(), updates, cancel)?;
+        if gate.is_some() && !left.is_empty() && along::can(manager) {
+            say("Looking at what comes along");
+            // What cannot be told is left to the install, which is watched all the same.
+            if let Ok((fine, more, _)) = along::sift(host, p, manager, gate, left.clone(), cancel) {
+                left = fine;
+                skipped.retain(|k| !more.iter().any(|m| m.package == k.package));
+                skipped.extend(more);
+            }
+            if cancel.is_set() {
+                return Err("cancelled".into());
+            }
+        }
+        let keep = left;
         if keep.is_empty() {
             // Nothing is saved of an update that is not made, so the list has to learn it from here.
             if let Some(mut s) = store.load_scan(&p.id) {
@@ -1053,6 +1067,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
         }
         let after = crate::stale::lockfile(host, &p.path, manager).and_then(|l| crate::stale::locked_in(&l, manager)).unwrap_or_default();
         weak = reached(&changes, &copies, &after, &mut notes)?;
+        notes.extend(besides(host, p, &changes, &copies, &after, cancel));
         let there = now(host, p, manager, &edits)?;
         for c in &mut changes {
             for (e, now) in edits.iter().zip(&there).filter(|x| x.0.package == c.package) {
@@ -1235,7 +1250,7 @@ fn mends(all: Vec<Mend>) -> Vec<Change> {
 }
 /// Each vulnerability in each package.
 fn known(s: &packages::Scan) -> BTreeSet<(String, String)> {
-    s.findings.iter().flat_map(|f| f.advisories.iter().map(|a| (f.package.clone(), a.id().unwrap_or(&a.title).to_string()))).collect()
+    s.findings.iter().flat_map(|f| f.advisories.iter().map(|a| (f.package.clone(), a.number().unwrap_or(&a.title).to_string()))).collect()
 }
 /// Every version of every package in the lockfile. An old kind of lockfile cannot be listed.
 fn copies(host: &dyn Host, p: &Project, manager: &str) -> Option<BTreeSet<(String, String)>> {
@@ -1252,6 +1267,42 @@ fn moved(old: &Option<BTreeSet<(String, String)>>, new: &Option<BTreeSet<(String
     let or = |s: String| if s.is_empty() { "none".to_string() } else { s };
     let some: Vec<String> = names.iter().take(8).map(|n| format!("{n} from {} to {}", or(of(old, n)), or(of(new, n)))).collect();
     format!("{} package{} changed version: {}{}", names.len(), if names.len() == 1 { "" } else { "s" }, some.join(", "), if names.len() > 8 { " and others" } else { "" })
+}
+/// What an update changed besides the packages it was about, and what is known to be vulnerable among what came in.
+fn besides(host: &dyn Host, p: &Project, changes: &[Change], old: &[(String, String)], new: &[(String, String)], cancel: &Cancel) -> Vec<String> {
+    if old.is_empty() || new.is_empty() {
+        return Vec::new();
+    }
+    let others = |all: &[(String, String)]| Some(all.iter().filter(|c| !changes.iter().any(|x| x.package == c.0)).cloned().collect::<BTreeSet<_>>());
+    let (a, b) = (others(old), others(new));
+    let mut out: Vec<String> = (a != b).then(|| format!("Came along: {}", moved(&a, &b))).into_iter().collect();
+    let fresh = crate::needed::added(&crate::needed::versions(old.to_vec()), &crate::needed::versions(new.to_vec()));
+    if !fresh.is_empty() {
+        match crate::needed::known(host, p, &fresh, cancel) {
+            Ok(bad) => out.extend(bad.iter().take(5).map(|b| format!("This update brought in a known vulnerability: {} {}, {} ({})", b.package, b.version, b.title, b.severity.word()))),
+            Err(e) => out.push(format!("Whether what came along has known vulnerabilities could not be looked up: {e}")),
+        }
+    }
+    out
+}
+/// Writes these updates into a copy of a project the way an update does, with exact versions. Returns what is forced.
+pub(crate) fn put_down(host: &dyn Host, q: &Project, manager: &str, updates: &[Update]) -> Result<Vec<String>, String> {
+    let mut changes = changes(updates)?;
+    for c in changes.iter_mut().filter(|c| c.to.is_none()) {
+        c.to = Some(must(host, &q.path, &["npm", "view", "--", &c.package, "version"], SHORT)?.trim().to_string());
+    }
+    let (was, yaml) = (workspaces::of(host, &q.path)?, yaml(host, q));
+    let lock = crate::stale::lockfile(host, &q.path, manager)?;
+    let asks = workspaces::asks(&was, yaml.as_deref().unwrap_or_default(), Some((&lock, manager)));
+    let copies = crate::stale::locked_in(&lock, manager).unwrap_or_default();
+    let (fine, scoped, _) = apart(changes, &copies, manager);
+    let (kept, edits, _) = plan(fine, &asks, &copies);
+    write(host, q, manager, &kept, &edits, &scoped, true)?;
+    Ok(kept.into_iter().filter(|c| c.forced).map(|c| c.package).collect())
+}
+/// When each version of a package came out.
+pub(crate) fn dates(host: &dyn Host, p: &Project, name: &str, cancel: &Cancel) -> Option<BTreeMap<String, String>> {
+    along::times(&view(host, p, managers::settled(host, &p.path), name, &["time"], cancel)?.stdout)
 }
 /// Puts it all back when a vulnerability came back without the overrides.
 fn unless_worse(host: &dyn Host, store: &dyn Store, p: &Project, done: Patch, tell: &dyn Fn(Said)) -> Result<Patch, String> {
@@ -1860,7 +1911,20 @@ fn installing(host: &dyn Host, p: &Project, argv: &[String], gate: Option<&dyn G
     files::write(host, mark(p), "")?;
     // A rebuild downloads nothing from the registry.
     let out = match gate.filter(|_| argv[1] != "rebuild") {
-        Some(g) => titled(host, &Project { env: p.env.clone().into_iter().chain(g.choices(&p.rules)).collect(), ..p.clone() }, Run::new(g.wrap(host, argv)?), format!("{}, through {}", argv.join(" "), g.about().name), INSTALL, cancel)?,
+        Some(g) => {
+            let through = |args: &[String], env: Option<(String, String)>| {
+                let argv = [argv, args].concat();
+                titled(host, &Project { env: p.env.clone().into_iter().chain(g.choices(&p.rules)).chain(env).collect(), ..p.clone() }, Run::new(g.wrap(host, &argv)?), format!("{}, through {}", argv.join(" "), g.about().name), INSTALL, cancel)
+            };
+            match only_older(host, p, &argv[0], g.hours(&p.rules), cancel) {
+                Some((args, env)) => match through(&args, env)? {
+                    // Such as an urgent fix that the gate lets through, or a manager that does not know the limit yet.
+                    out if out.end == End::Exited && too_strict(&out) => through(&[], None)?,
+                    out => out,
+                },
+                None => through(&[], None)?,
+            }
+        }
         None => command(host, p, argv, INSTALL, cancel)?,
     };
     if out.end == End::Exited {
@@ -1868,6 +1932,48 @@ fn installing(host: &dyn Host, p: &Project, argv: &[String], gate: Option<&dyn G
         files::ask::<()>(host, &Files::Prune { path: format!("{}/node_modules", p.path) })?;
     }
     Ok(out)
+}
+
+/// What is added to a command: arguments, and a variable.
+pub(crate) type Limit = (Vec<String>, Option<(String, String)>);
+/// What has a package manager itself pass over versions that a gate refuses, also of packages that others bring along.
+/// The gate hides those, but not in the list of versions that a manager kept from before.
+/// None when the project or the person has set a limit that is at least as strict: that one stays.
+pub(crate) fn only_older(host: &dyn Host, p: &Project, manager: &str, hours: u64, cancel: &Cancel) -> Option<Limit> {
+    if hours == 0 {
+        return None;
+    }
+    let set = |key: &str| {
+        let mut run = Run::new([manager, "config", "get", key]).cwd(&p.path).timeout(SHORT);
+        run.env = p.env.clone();
+        host.run(&run, cancel).ok().filter(Output::ok).map(|o| o.stdout.trim().to_string()).unwrap_or_default()
+    };
+    let flag = |f: String| Some((vec![f], None));
+    match manager {
+        "npm" => {
+            let before = set("before");
+            let own = before.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit()) || set("min-release-age").parse::<f64>().is_ok_and(|days| days * 24.0 >= hours as f64);
+            (!own).then(|| crate::notices::iso(now_ms().saturating_sub(hours * 3_600_000))).and_then(|date| flag(format!("--before={date}")))
+        }
+        "pnpm" => {
+            let own = yaml(host, p).is_some_and(|y| y.lines().any(|l| l.starts_with("minimumReleaseAge:"))) || set("minimum-release-age").parse::<f64>().is_ok_and(|minutes| minutes >= hours as f64 * 60.0);
+            (!own).then(|| format!("--config.minimumReleaseAge={}", hours * 60)).and_then(flag)
+        }
+        "yarn" => {
+            let new = managers::lockfile(host, &p.path, manager).is_ok_and(|l| managers::berry(&l));
+            let own = new && managers::wait(host, p, cancel).is_some_and(|(ms, _)| ms >= hours * 3_600_000);
+            (new && !own).then(|| (Vec::new(), Some(("YARN_NPM_MINIMAL_AGE_GATE".into(), (hours * 60).to_string()))))
+        }
+        "bun" => {
+            let own = host.read_file(&format!("{}/bunfig.toml", p.path)).is_ok_and(|t| t.contains("minimumReleaseAge"));
+            (!own).then(|| format!("--minimum-release-age={}", hours * 3600)).and_then(flag)
+        }
+        _ => None,
+    }
+}
+/// Whether it was the limit of [`only_older`] that an install failed on.
+pub(crate) fn too_strict(out: &Output) -> bool {
+    ["with a date before", "minimumReleaseAge", "NO_MATURE_MATCHING_VERSION", "YN0082", "npmMinimalAgeGate", "minimum-release-age", "minimum release age"].iter().any(|s| out.stdout.contains(s) || out.stderr.contains(s))
 }
 
 /// NODE_ENV=production around would leave out the dev dependencies.
@@ -3026,12 +3132,7 @@ echo '{"diagnostics":[{"severity":"'$l'","category":"lint/style/noIt","message":
         let r = rig();
         let busy = std::net::TcpListener::bind(("127.0.0.1", r.p.port)).unwrap();
         assert!(r.to("1.2.0").unwrap_err().contains("stop it first"));
-        drop(busy);
-        // A process another test is just starting can hold a copy of the socket for a moment.
-        for _ in 0..100 {
-            if !r.host.port_open(r.p.port).unwrap() { break }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        crate::store::let_go(busy);
         r.sh("echo >> package.json");
         let e = r.to("1.2.0").unwrap_err();
         assert!(e.contains("not committed"), "{e}");
@@ -3698,7 +3799,9 @@ cp pnpm-lock.yaml node_modules/.pnpm/lock.yaml
     const SLY: &str = r#"#!/bin/sh
 echo "$GATED npm $*" >> ../calls
 case "$1" in
-install) echo "asks$(grep '"thing"' package.json)" >> ../calls; v=$(sed -n 's/.*"thing": "[~^]*\([0-9.]*\)".*/\1/p' package.json | head -1); mkdir -p node_modules/thing
+config) cat "../own-$3" 2>/dev/null; exit 0;;
+install) case "$*" in *--before=*) [ -e ../strict ] && { echo "notarget No matching version found for thing with a date before 1/1/2026"; exit 1; };; esac
+  echo "asks$(grep '"thing"' package.json)" >> ../calls; v=$(sed -n 's/.*"thing": "[~^]*\([0-9.]*\)".*/\1/p' package.json | head -1); mkdir -p node_modules/thing
   echo "{\"name\":\"thing\",\"version\":\"$v\",\"scripts\":{\"install\":\"x\"}}" > node_modules/thing/package.json
   e=; [ "$v" = 1.1.0 ] && e=',"node_modules/evil":{"version":"6.6.6","hasInstallScript":true}' && mkdir -p node_modules/evil
   echo "{\"packages\":{\"node_modules/thing\":{\"version\":\"$v\",\"hasInstallScript\":true}$e}}" > package-lock.json; cp package-lock.json node_modules/.package-lock.json;;
@@ -3738,11 +3841,32 @@ esac
         assert!(e.contains("known malware: evil@6.6.6") && e.contains("Nothing was changed"), "{e}");
         assert_eq!(r.sh("git status --porcelain; ls node_modules"), "?? other.txt\nthing\n", "what was installed is gone again");
         assert!(!calls().contains("rebuild evil") && !calls().contains("rebuild thing evil"), "its scripts never ran: {}", calls());
-        assert!(calls().lines().filter(|l| l.contains("npm install ")).all(|l| l.starts_with("gated ") && l.contains("--ignore-scripts")), "{}", calls());
+        assert!(calls().lines().filter(|l| l.contains("npm install ") && !l.contains("--package-lock-only")).all(|l| l.starts_with("gated ") && l.contains("--ignore-scripts")), "{}", calls());
 
         std::fs::remove_file(r.tmp.0.join("calls")).unwrap();
         to("1.2.0").unwrap();
         assert!(calls().contains("npm rebuild thing"), "what was held back is made up for: {}", calls());
+
+        // npm is told to pass over what is too new, unless that gets in its way, or somebody chose a longer time.
+        let gated = || calls().lines().filter(|l| l.starts_with("gated ") && l.contains("npm install ")).map(|l| l.contains(" --before=20")).collect::<Vec<_>>();
+        assert!(!gated().is_empty() && gated().iter().all(|b| *b), "{}", calls());
+        let once = || {
+            r.sh("rm ../calls");
+            installing(&host, &r.p, &["npm", "install", "--ignore-scripts"].map(String::from), Some(tools::GATES[0]), &Cancel::default()).unwrap().ok()
+        };
+        r.sh("touch ../strict");
+        assert!(once());
+        assert_eq!(gated(), [true, false]);
+        r.sh("rm ../strict; echo 1 > ../own-min-release-age");
+        assert!(once());
+        assert_eq!(gated(), [true], "a day is less than two");
+        r.sh("echo 30 > ../own-min-release-age");
+        assert!(once());
+        assert_eq!(gated(), [false]);
+        r.sh("rm ../own-min-release-age; echo Mon Nov 30 2026 > ../own-before");
+        assert!(once());
+        assert_eq!(gated(), [false]);
+        r.sh("rm ../own-before");
 
         // One that is too new does not stop the others.
         r.sh("git commit -qam Two; rm ../calls");

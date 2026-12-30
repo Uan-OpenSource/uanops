@@ -265,5 +265,5 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     col().px(20.0).py(18.0).gap(12.0)
         .child(row().gap(12.0).items_baseline().child(t("Settings", inter(21.0, 600.0), p.text)).child(body("For all projects. Saved as you choose.", p.muted)))
         .children(s.notice.iter().map(|_| notice(s, p)))
-        .child(col().key("choices").grow(1.0).h(0.0).scroll(ScrollSpec::default()).child(if table::narrow() { col().gap(12.0) } else { row().gap(12.0).items_start() }.child(half().child(needs::settings(s, p)).child(schedule).child(builds::main(s, p)).child(checking).child(adding).child(backups).child(opening).child(helping).child(deploying)).child(half().child(tools).child(options).child(alerts).child(also).child(look).child(about))))
+        .child(col().key("choices").grow(1.0).h(0.0).scroll(ScrollSpec::default()).child(if table::narrow() { col().gap(12.0) } else { row().gap(12.0).items_start() }.child(half().child(needs::settings(s, p)).child(schedule).child(builds::main(s, p)).child(checking).child(adding).child(backups).child(super::copies::settings(s, p)).child(opening).child(helping).child(deploying)).child(half().child(tools).child(options).child(alerts).child(also).child(look).child(about))))
 }

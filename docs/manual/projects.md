@@ -11,7 +11,7 @@ The buttons at the top are always at the same place. Those that cannot be used n
 - **Restart** runs it again in the same way.
 - **Stop** ends the server and every process it started.
 
-Servers keep running when you close UanOps. One that ends by itself is shown as crashed, and the reason is on its **Logs** tab.
+Servers keep running when you close UanOps. One that ends by itself is shown as crashed, and the reason is on its **Logs** tab. Start it again, or press **Dismiss** on **Overview** to stop being told.
 
 ## A project's page
 

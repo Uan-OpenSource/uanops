@@ -216,6 +216,11 @@ impl LocalHost {
             if self.port_open(r.port)? {
                 return Err(format!("port {} is in use by something UanOps did not start", r.port));
             }
+            // Whoever stops it knows that it ended, so it is no crash to tell of any more.
+            if !r.stopped {
+                r.stopped = true;
+                self.save_record(&r)?;
+            }
             return Ok(Stopped { forced: false });
         }
         // First, so that nobody looking in between takes this for a crash.
@@ -443,6 +448,9 @@ mod tests {
         assert!(wait(|| !host.services().unwrap()[0].alive));
         let st = host.services().unwrap().remove(0);
         assert_eq!((st.stopped, st.exit), (false, Some(7)));
+        // Stopping what ended already is how a person stops being told of it.
+        host.stop("app", SECOND).unwrap();
+        assert!(host.services().unwrap()[0].stopped);
     }
 
     #[test]

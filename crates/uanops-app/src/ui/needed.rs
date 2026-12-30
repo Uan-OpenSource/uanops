@@ -19,13 +19,28 @@ pub struct Tried {
 }
 
 fn small(x: String, p: &Pal) -> El {
-    t(x, SMALL, p.muted).w(310.0).wrap()
+    t(x, SMALL, p.muted).w_full().wrap()
 }
 /// The first few of these, and how many more.
 fn few(all: Vec<String>) -> Vec<String> {
     const MOST: usize = 3;
     let more = all.len().saturating_sub(MOST);
     all.into_iter().take(MOST).chain((more > 0).then(|| format!("And {more} more."))).collect()
+}
+
+/// The answer in a few words, and why.
+fn said(v: &Verdict) -> (&'static str, Vec<String>) {
+    match v {
+        Verdict::Needed(back) => ("Still needed", few(back.iter().map(|b| format!("{} {} would come back: {}", b.package, b.version, b.title)).collect())),
+        Verdict::Spare(moved) if moved.is_empty() => ("Not for security", vec!["Nothing changes without it.".into()]),
+        Verdict::Spare(moved) => ("Not for security", few(moved.iter().map(|(n, a, b)| format!("A new lockfile would take {n} {} instead of {}.", if b.is_empty() { "none" } else { b }, if a.is_empty() { "none" } else { a })).collect())),
+        Verdict::CannotTell(e) => ("Cannot tell", vec![capital(e)]),
+    }
+}
+/// The answers for in a copied text; empty when there are none.
+pub(super) fn written(s: &State, x: &App) -> String {
+    let Some(Ok(c)) = s.needed.get(&x.id).and_then(|t| t.answer.as_ref()) else { return String::new() };
+    c.answers.iter().map(|a| { let (word, why) = said(&a.verdict); format!("- {}, forced to {}: {}. {}\n", a.key, a.to, word.to_lowercase(), why.join(" ")) }).collect()
 }
 
 pub(super) fn answers(s: &State, x: &App, p: &Pal) -> Option<El> {
@@ -39,16 +54,12 @@ pub(super) fn answers(s: &State, x: &App, p: &Pal) -> Option<El> {
     let mut list = col().child(head);
     if !c.outdated.is_empty() {
         let these: BTreeSet<String> = c.outdated.iter().map(|b| format!("{} {}", b.package, b.version)).collect();
-        list = list.child(col().px(14.0).py(9.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(body(format!("A new lockfile alone would get rid of {}, without another override.", these.into_iter().collect::<Vec<_>>().join(", ")), p.text).w(310.0).wrap()));
+        list = list.child(col().px(14.0).py(9.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(body(format!("A new lockfile alone would get rid of {}, without another override.", these.into_iter().collect::<Vec<_>>().join(", ")), p.text).w_full().wrap()));
     }
     let id = &x.id;
     for a in &c.answers {
-        let (word, tone, more) = match &a.verdict {
-            Verdict::Needed(back) => ("Still needed", p.good, few(back.iter().map(|b| format!("{} {} would come back: {}", b.package, b.version, b.title)).collect())),
-            Verdict::Spare(moved) if moved.is_empty() => ("Not for security", p.muted, vec!["Nothing changes without it.".into()]),
-            Verdict::Spare(moved) => ("Not for security", p.muted, few(moved.iter().map(|(n, a, b)| format!("A new lockfile would take {n} {} instead of {}.", if b.is_empty() { "none" } else { b }, if a.is_empty() { "none" } else { a })).collect())),
-            Verdict::CannotTell(e) => ("Cannot tell", p.warn, vec![capital(e)]),
-        };
+        let (word, more) = said(&a.verdict);
+        let tone = match a.verdict { Verdict::Needed(_) => p.good, Verdict::Spare(_) => p.muted, Verdict::CannotTell(_) => p.warn };
         let on = tried.ticks.contains(&a.key);
         let tick = matches!(a.verdict, Verdict::Spare(_)).then(|| {
             let (id, key) = (id.clone(), a.key.clone());

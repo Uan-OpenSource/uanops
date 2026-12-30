@@ -2,6 +2,47 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
+## 0.1.42 - 2026-12-30
+
+### Added
+- What CVE Lite finds about overrides can be copied: one rule with **Copy**, or everything with **Copy all**, with the override as it is now, the reason, the fix, and which overrides are still needed if you had that checked.
+
+### Changed
+- UanOps installs CVE Lite 1.51.1. Since 1.51 it also looks for CVEs that are not in the OSV database yet. If you have an older one, press **Update** in **Settings**.
+- On a project's **Security** tab, the overrides are in the large window below the vulnerabilities, no longer in a narrow column beside it.
+
+### Fixed
+- Vulnerabilities that are published as a CVE but not in the OSV database yet are shown and counted, marked **New**. CVE Lite already reported them, and UanOps said that there were none.
+- A scan says that something is missing when CVE Lite reports a kind of finding that UanOps does not know, when a finding cannot be read, and when CVE Lite could not look for the newest CVEs. Before, it could say that there were no vulnerable packages.
+- A vulnerability that is in several versions of a package is shown for each of them, also when only CVE Lite knows it.
+- The dashboard shows again with which code a server ended. In 0.1.41 that was cut off.
+
+## 0.1.41 - 2026-12-30
+
+### Added
+- UanOps keeps copies of its list of projects and its settings: one a day when something changed, the last ten, in a folder beside its data folder. If you chose a folder for backups, they go there too. **Settings** lists them, makes one with **Back up now**, and shows what restoring one would change. On an empty list UanOps offers to restore. Values of environment variables and the webhook's address are never in a copy.
+- `uanops settings copies`, `settings copy` and `settings restore`.
+- A project whose packages are not installed, as after a fresh clone, says so and offers **Install packages**. If it cannot start without them, UanOps offers **Install and start**.
+- **Dismiss** for a server that ended by itself. The message now says that it was the server, and when it was started.
+
+### Changed
+- Scans no longer ask GitHub about every package. CVE Lite did that to see whether a repository is archived, and GitHub answers only 60 questions an hour without a login. After one or two projects, scans counted as incomplete, and **Check for updates** could fail with error 403. UanOps never showed what GitHub said. Packages their makers have given up are still found, from npm.
+- When you uninstall on Windows and also remove your list and settings, they go to the Recycle Bin instead of being deleted for good. The question says that every copy of UanOps on the computer uses them.
+
+## 0.1.40 - 2026-12-30
+
+### Added
+- **What comes along**, below the updates of a project: tries the ticked ones on a copy and shows which other packages would be added, removed or changed, and which of those have a known vulnerability. For npm and pnpm.
+- What an update changed besides the ticked packages is in its result, and so is a known vulnerability that it brought in.
+
+### Changed
+- The Windows installer says **Not found in Windows** when Node.js or Git is missing there, and first of all that projects in WSL do not need them in Windows.
+
+### Fixed
+- When an update brings along something that Safe Chain still holds back, and nothing older fits, only that update is left out, with the hours to wait. The others are installed. For npm and pnpm.
+- With Safe Chain on, an update no longer fails because a package it brings along has a version that is too new. The package manager is told to take an older one that fits. A longer waiting time that you set for npm, pnpm, Yarn or Bun yourself stays as it is. With Yarn 1, and Yarn before 4.10, this can still happen.
+- In a small window, what an update left out and why is no longer cut off.
+
 ## 0.1.39 - 2026-12-29
 
 ### Added

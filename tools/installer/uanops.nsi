@@ -9,6 +9,10 @@ RequestExecutionLevel user
 !ifndef NAME
   !define NAME "UanOps"
 !endif
+; What an uninstall without questions answers when asked about the data. Only a test says IDYES.
+!ifndef DATA
+  !define DATA IDNO
+!endif
 !define TITLE "UanOps CE"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 
@@ -187,28 +191,28 @@ Function needsPage
   ${If} $Missing == 0
     Abort
   ${EndIf}
-  !insertmacro MUI_HEADER_TEXT "What UanOps needs" "UanOps is installed, but it needs these programs to do its work."
+  !insertmacro MUI_HEADER_TEXT "What UanOps needs" "UanOps is installed. For projects in Windows it needs these programs too."
   nsDialogs::Create 1018
   Pop $0
-  ${NSD_CreateLabel} 0 4u 50u 10u "Node.js"
+  ${NSD_CreateLabel} 0 0 100% 28u "Are all your projects in WSL? Then you need nothing here: UanOps uses what is installed inside WSL. For projects in Windows, get what is missing now or later. UanOps also shows it under Settings."
   Pop $0
-  ${NSD_CreateLabel} 52u 4u 80u 10u "Not installed"
+  ${NSD_CreateLabel} 0 37u 50u 10u "Node.js"
+  Pop $0
+  ${NSD_CreateLabel} 52u 37u 120u 10u "Not found in Windows"
   Pop $NodeSays
-  ${NSD_CreateButton} 200u 1u 90u 14u "Get Node.js"
+  ${NSD_CreateButton} 200u 34u 90u 14u "Get Node.js"
   Pop $NodeGet
   ${NSD_OnClick} $NodeGet getNode
-  ${NSD_CreateLabel} 0 15u 190u 10u "Starts, scans and updates projects."
+  ${NSD_CreateLabel} 0 48u 190u 10u "Starts, scans and updates projects."
   Pop $0
-  ${NSD_CreateLabel} 0 36u 50u 10u "Git"
+  ${NSD_CreateLabel} 0 69u 50u 10u "Git"
   Pop $0
-  ${NSD_CreateLabel} 52u 36u 80u 10u "Not installed"
+  ${NSD_CreateLabel} 52u 69u 120u 10u "Not found in Windows"
   Pop $GitSays
-  ${NSD_CreateButton} 200u 33u 90u 14u "Get Git"
+  ${NSD_CreateButton} 200u 66u 90u 14u "Get Git"
   Pop $GitGet
   ${NSD_OnClick} $GitGet getGit
-  ${NSD_CreateLabel} 0 47u 190u 10u "Shows what changed, and lets you undo an update."
-  Pop $0
-  ${NSD_CreateLabel} 0 70u 100% 30u "This is about projects in Windows. For projects in WSL, install them inside WSL instead. You can go on now and install them later: UanOps shows what is missing under Settings."
+  ${NSD_CreateLabel} 0 80u 190u 10u "Shows what changed, and lets you undo an update."
   Pop $0
   ${NSD_CreateButton} 0 108u 90u 14u "Check again"
   Pop $0
@@ -238,6 +242,21 @@ Function un.program
   Quit
 FunctionEnd
 
+; Moves the data folder to the Recycle Bin. $0 is 0 when it did.
+Function un.recycle
+  ; The list of files ends with two zeros: the buffer is longer than any path and starts out empty.
+  System::Call '*(&t${NSIS_MAX_STRLEN} "$APPDATA\${NAME}")p.r1'
+  ; 3: delete. 0x4454: to the Recycle Bin, without its own questions and messages, but it asks when something would be deleted for good.
+  System::Call '*(p $HWNDPARENT, i 3, p r1, p 0, &i2 0x4454, i 0, p 0, p 0)p.r2'
+  System::Call 'shell32::SHFileOperationW(p r2)i.r0'
+  System::Free $2
+  System::Free $1
+  ${If} $0 == 0
+  ${AndIf} ${FileExists} "$APPDATA\${NAME}\*.*"
+    StrCpy $0 1
+  ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
   Call un.closed
   ; Ends the hourly scans, if it is this copy that does them.
@@ -255,8 +274,11 @@ Section "Uninstall"
   Delete "$DESKTOP\${NAME}.lnk"
   DeleteRegKey HKCU "${KEY}"
   ${If} ${FileExists} "$APPDATA\${NAME}\*.*"
-    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Also delete your list of projects, your settings and the logs?$\r$\n$\r$\nThey are in $APPDATA\${NAME}. The projects themselves are not touched. Choose No to keep them for later." /SD IDNO IDNO keep
-    RMDir /r "$APPDATA\${NAME}"
+    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Also remove your list of projects, your settings and the logs?$\r$\n$\r$\nEvery copy of UanOps on this computer uses them, also one you did not install, for instance in Downloads. Choose No if you go on using UanOps.$\r$\n$\r$\nWith Yes, this folder goes to the Recycle Bin: $APPDATA\${NAME}$\r$\nCopies of the list and settings stay in $APPDATA\${NAME}-backups. The projects themselves are not touched." /SD ${DATA} IDNO keep
+    Call un.recycle
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Your list and settings could not be moved to the Recycle Bin. Another copy of UanOps may be open.$\r$\n$\r$\nWhat is left is in $APPDATA\${NAME}." /SD IDOK
+    ${EndIf}
     keep:
   ${EndIf}
 SectionEnd

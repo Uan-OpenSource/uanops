@@ -61,8 +61,16 @@ pub struct State {
     pub package: Option<String>,
     /// The variable being typed on a project's Settings.
     pub variable: TextEdit,
+    /// A project that did not start because its packages are missing, and how it was started.
+    pub bare: Option<(String, uanops_core::control::Action)>,
+    /// What to start once its packages are installed.
+    pub start_after: HashMap<String, uanops_core::control::Action>,
     /// Which overrides are still needed, by project.
     pub needed: HashMap<String, ui::needed::Tried>,
+    /// Of the list and the settings.
+    pub copies: ui::copies::Copies,
+    /// What comes along with the ticked updates, by project.
+    pub along: HashMap<String, ui::along::Looked>,
     /// The finding that is being called a false alarm, and why.
     pub alarm: (String, TextEdit),
     pub add: ui::add::Form,
@@ -180,6 +188,31 @@ fn tried(s: &mut State) {
             one("@quay/ropes", "1.0.2", Verdict::CannotTell("The registry refused the login".into()))] };
     s.needed.insert(s.apps[1].id.clone(), ui::needed::Tried { answer: Some(Ok(c)), ticks: ["gullsocket".to_string()].into(), ..Default::default() });
 }
+/// Three copies of the list and settings, with what restoring one would do.
+fn copies(s: &mut State) {
+    use uanops_core::copies::{By, Changes, Kept};
+    fixture(s);
+    s.page = ui::PREFERENCES;
+    let now = uanops_core::packages::now_ms();
+    let k = |n: u64, by: By, projects: usize| Kept { file: format!("uanops-{n}.json"), made_ms: now - n * 3_600_000, by, projects };
+    s.copies.all = vec![k(2, By::Day, 34), k(27, By::Person, 34), k(80, By::Restore, 31)];
+    s.copies.problem = Some("The copy is made, but not in your folder for backups as well: E:\\Backups is not there".into());
+    let w = |all: &[&str]| all.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    s.copies.ask = Some(("uanops-27.json".into(), Changes { back: w(&["Driftwood", "Undertow", "Cove", "Saltmarsh", "Reef"]), changed: w(&["Tidepool"]), stay: w(&["Lagoon"]), settings: true, archives: 1, enter: w(&["Reef: API_KEY, MAIL_TOKEN", "the address of the webhook"]) }));
+}
+/// What comes along with everything that is ticked.
+fn along(s: &mut State) {
+    use uanops_core::along::{Along, about};
+    fixture(s);
+    (s.page, s.tab) = (10, 3);
+    (s.apps[1].on, s.apps[1].ours) = (false, false);
+    let of = about(&ui::patch::chosen(s, &s.apps[1]));
+    let m = |n: &str, a: &str, b: &str| (n.to_string(), a.to_string(), b.to_string());
+    let bad = uanops_core::needed::Back { package: "sailbag".into(), version: "6.2.1".into(), severity: Severity::High, title: "Writes files outside of the folder it unpacks into".into() };
+    let late = uanops_core::patch::Skipped { package: "spray".into(), needs: "eddy".into(), version: "1.1.0".into(), until_ms: uanops_core::packages::now_ms() + 15 * 3_600_000, took: None };
+    let answer = Along { fingerprint: String::new(), of, moves: vec![m("eddy", "", "1.0.0"), m("knotparse", "2.1.4", "3.0.0"), m("ropewalk", "6.3.1", ""), m("sailbag", "7.5.1", "6.2.1")], bad: Ok(vec![bad]), late: vec![late] };
+    s.along.insert(s.apps[1].id.clone(), ui::along::Looked { answer: Some(Ok(answer)), ..Default::default() });
+}
 /// One tool has a newer version, the other is the newest.
 fn plugins(s: &mut State) {
     s.plugins.known.insert("cve-lite", live::Plugin { now: "1.49.0".into(), to: Some("1.50.0".into()), soon: None });
@@ -197,7 +230,7 @@ fn fixture(s: &mut State) {
     fixture_weeks(s);
     s.apps[2].ours = false;
     (s.apps[3].on, s.apps[3].ours, s.apps[3].starting) = (true, true, true);
-    s.apps[4].crashed = Some("Ended by itself with code 1".into());
+    s.apps[4].crashed = Some(ui::Crash { code: Some(1), started: "12m".into() });
     s.busy.insert(s.apps[5].id.clone(), "Starting");
     let line = |i: usize| format!(" GET /reports/{i} 200 in {}ms\n", 20 + i * 7 % 90);
     s.log = (s.apps[1].id.clone(), "$ pnpm dev\n\n  Next.js 16.1.0 (Turbopack)\n  Local: http://localhost:3001\n\n Ready in 812ms\n".to_string() + &(0..40).map(line).collect::<String>());
@@ -406,7 +439,7 @@ fn fixture_scans(s: &mut State) {
     let old = |name: &str, from: &str, latest: &str, size| Outdated { name: name.into(), current: some(from), latest: latest.into(), size, dev: false };
     let find = |package: &str, severity, title: &str, from: &str, fix| Finding {
         package: package.into(), severity, current: some(from), fix, breaking: false, direct: true, via: vec![], holders: vec![],
-        advisories: vec![Advisory { title: title.into(), severity, url: Some(format!("https://github.com/advisories/GHSA-{package}-0000")), cves: vec![format!("CVE-2026-{}", 10000 + package.bytes().map(u32::from).sum::<u32>())], seen_by: vec!["npm audit".into(), "CVE Lite".into()], used: (package == "quayrouter").then(|| vec!["app/routes.ts".into(), "app/harbour/page.tsx".into()]), likely: Some(594) }],
+        advisories: vec![Advisory { title: title.into(), severity, url: Some(format!("https://github.com/advisories/GHSA-{package}-0000")), cves: vec![format!("CVE-2026-{}", 10000 + package.bytes().map(u32::from).sum::<u32>())], seen_by: vec!["npm audit".into(), "CVE Lite".into()], used: (package == "quayrouter").then(|| vec!["app/routes.ts".into(), "app/harbour/page.tsx".into()]), likely: Some(594), early: false }],
     };
     for (i, a) in s.apps.iter().enumerate() {
         let mut outdated = vec![old("@types/node", "26.6.5", "26.6.12", Size::Patch), old("typescript", "6.0.3", "7.1.2", Size::Major)];
@@ -417,7 +450,9 @@ fn fixture_scans(s: &mut State) {
         if i % 6 == 1 { findings.push(find("knotparse", Severity::High, "Denial of service through surrogate pairs", "7.3.0", Fix::Override { to: some("8.1.1") }));
             let by = |package: &str, version: &str, newest: &str| Holder { package: package.into(), version: version.into(), accepts: "^7.3.0".into(), through: "hullscrape".into(), through_version: "1.2.0".into(), newest: some(newest) };
             findings.last_mut().unwrap().holders = vec![by("hullscrape", "1.2.0", if i % 12 == 1 { "1.2.0" } else { "1.3.0" }), by("knotparse-stream", "7.1.2", "1.2.0")]; }
-        if i % 5 == 2 { findings.push(find("reefmatch", Severity::Moderate, "Slow matching of nested patterns", "10.2.6", Fix::None)); }
+        if i % 5 == 2 { findings.push(find("reefmatch", Severity::Moderate, "Slow matching of nested patterns", "10.2.6", Fix::None));
+            let new = &mut findings.last_mut().unwrap().advisories[0];
+            (new.early, new.url, new.seen_by, new.likely) = (true, some("https://example.com"), vec!["CVE Lite".into()], None); }
         let force = |package: &str| Override { package: package.into(), version: ">=7.5.1".into(), quiet: true };
         let overrides = if i % 4 == 1 { vec![force("sailbag"), force("gullsocket"), force("knotparse")] } else { vec![] };
         let rule = |n: &str, severity, message: &str, package: &str| Hygiene { rule: n.into(), severity, package: package.into(), message: message.into(), details: format!("{package} is forced to >=7.5.1, but every package that asks for it accepts only versions in that range."), url: Some("https://example.com".into()), mend: match n { "OA009" => some("override removed"), "OA011" => some("override limited to >=7.5.1 <8"), "OA003" => some("override moved to pnpm.overrides"), _ => None }, reinstall: n == "OA008", evidence: None };
@@ -436,7 +471,7 @@ fn fixture_scans(s: &mut State) {
         if i % 4 == 2 { deps.extend([dep("zod", ["4.6.7", "4.9.1", "3.25.0"][i % 3], Some("^4.0.0"), false), dep("tailwindcss", "4.4.0", Some("^4"), true)]); }
         let problems = if i == 7 { vec!["npm audit gave no answer in 90 s".into()] } else { vec![] };
         let now = uanops_core::packages::now_ms();
-        s.scans.insert(a.id.clone(), Ok(Scan { late: vec![], patience: String::new(), base: None, server: String::new(), no_lint: (i % 6 == 1).then_some(uanops_core::lint::NoLint::NextLint), records: vec![], path: a.path.clone(), manager: ["npm", "npm", "pnpm", "npm", "pnpm", "npm", "yarn", "npm", "bun"][i % 9].into(), scanned_ms: now - 720_000, expires_ms: now, fingerprint: String::new(), outdated, findings, overrides, hygiene, tools: [("cve-lite".to_string(), Fared::Ran), ("safe-chain".to_string(), Fared::Ran)].into(), stale: if i % 4 == 1 { old_installs() } else { vec![] }, deps, problems, looked: Default::default() }));
+        s.scans.insert(a.id.clone(), Ok(Scan { late: vec![], patience: String::new(), base: None, server: String::new(), bare: false, no_lint: (i % 6 == 1).then_some(uanops_core::lint::NoLint::NextLint), records: vec![], path: a.path.clone(), manager: ["npm", "npm", "pnpm", "npm", "pnpm", "npm", "yarn", "npm", "bun"][i % 9].into(), scanned_ms: now - 720_000, expires_ms: now, fingerprint: String::new(), outdated, findings, overrides, hygiene, tools: [("cve-lite".to_string(), Fared::Ran), ("safe-chain".to_string(), Fared::Ran)].into(), stale: if i % 4 == 1 { old_installs() } else { vec![] }, deps, problems, looked: Default::default() }));
     }
     s.scans.insert(s.apps[9].id.clone(), Err("it has no package.json".into()));
     let (id, holds) = (s.apps[1].id.clone(), ["eslint"]);
@@ -669,6 +704,9 @@ pub fn run() {
             ("live-scanning-light", |s| { fixture(s); scanning(s, 12); s.page = 2; s.light = true; }),
             ("live-scanning-projects", |s| { fixture(s); scanning(s, 12); s.page = 1; }),
             ("live-scanning-packages", |s| { fixture(s); scanning(s, 0); s.page = 10; s.tab = 3; }),
+            ("live-packages-along", along),
+            ("live-settings-copies", copies),
+            ("live-first-copy", |s| { copies(s); s.apps.clear(); s.page = 0; s.copies.ask = None; }),
             ("live-packages", |s| { fixture(s); s.page = 10; s.tab = 3; }),
             ("live-packages-stuck", |s| { fixture(s); updating(s, 2); let id = s.apps[1].id.clone(); let l = &mut s.patching.past.get_mut(&id).unwrap()[0]; (l.stage, l.stuck) = (uanops_core::patch::Stage::Interrupted, Some("npm.pkg.example.com refused the login: REEF_TOKEN, which .npmrc asks for, is not set where UanOps runs. Set it in the file your shell reads when it starts and open UanOps again, or in this project's Settings under Environment variables.\nERR_PNPM_FETCH_401  GET https://npm.pkg.example.com/download/@reef/db/0.39.0: Unauthorized - 401".into())); }),
             ("live-packages-incomplete", |s| { fixture(s); (s.page, s.tab) = (10, 3); s.apps[1].scan_problem = Some("pnpm outdated: WARN  Issue while reading \"/home/me/Projects/tidepool/.npmrc\". Failed to replace env in config: ${GITHUB_TOKEN}; pnpm audit: ERR_PNPM_FETCH_401  GET https://npm.pkg.github.com/download/@tidepool/db/0.39.0: Unauthorized - 401".into()); }),
@@ -695,6 +733,7 @@ pub fn run() {
             ("live-lint-tab", |s| { fixture(s); lint_tab(s); }),
             ("live-lint-tab-light", |s| { fixture(s); lint_tab(s); s.light = true; s.open.rule = Some("a11y/useValidAnchor".into()); }),
             ("live-safety-open", |s| { fixture(s); (s.page, s.tab) = (10, 6); s.problem = s.problems.iter().find(|p| p.package == "knotparse").map(|p| p.key()); }),
+            ("live-safety-early", |s| { fixture(s); (s.page, s.tab, s.sel) = (10, 6, 2); s.problem = s.problems.iter().find(|p| p.package == "reefmatch").map(|p| p.key()); }),
             ("live-safety-rule", |s| { fixture(s); (s.page, s.tab, s.light) = (10, 6, true); s.problem = Some("rule OA009".into()); }),
             ("live-safety-clean", |s| { fixture(s); (s.page, s.tab, s.sel) = (10, 6, 3); }),
             ("live-safety-new", |s| { fixture(s); s.scans.clear(); live::tally(s); (s.page, s.tab) = (10, 6); }),
@@ -746,6 +785,11 @@ pub fn run() {
             ("live-update-broken", |s| { fixture(s); updating(s, 3); s.light = true; }),
             ("live-update-several", |s| { fixture(s); updating(s, 3); s.page = 2; s.package = Some("react".into()); }),
             ("live-stale", |s| { fixture(s); s.page = 10; s.tab = 3; (s.apps[1].on, s.apps[1].ours) = (false, false); }),
+            ("live-bare", |s| { fixture(s); s.page = 10; s.tab = 3; (s.apps[1].on, s.apps[1].ours) = (false, false);
+                let id = s.apps[1].id.clone();
+                if let Some(Ok(c)) = s.scans.get_mut(&id) { c.bare = true; }
+                s.bare = Some((id, uanops_core::control::Action::Start));
+                s.notice = Some(format!("Could not start {}: {}", s.apps[1].name, uanops_core::control::BARE)); }),
             ("live-reinstalled", |s| { fixture(s); s.page = 10; s.tab = 3; (s.apps[1].on, s.apps[1].ours) = (false, false);
                 let check = |n: &str, ok: bool| uanops_core::patch::Check { name: n.into(), before: None, after: Some(ok), output: if ok { String::new() } else { "src/table.tsx:8:3\nType error: Property 'rows' is missing.".into() } };
                 s.patching.reinstalled.insert(s.apps[1].id.clone(), uanops_core::patch::Reinstalled { at_ms: uanops_core::packages::now_ms() - 60_000, stale: old_installs(), checks: vec![check("Types", false), check("Build", true)], cut: false, notes: vec![] }); }),

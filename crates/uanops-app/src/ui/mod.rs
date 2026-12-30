@@ -15,6 +15,8 @@ mod detail;
 pub mod finder;
 pub mod help;
 pub mod add;
+pub mod along;
+pub mod copies;
 pub mod needed;
 pub mod patch;
 pub mod project;
@@ -277,6 +279,25 @@ fn header(title: &str, note: &str, p: &Pal) -> El {
         .child(row().grow(1.0).items_baseline().gap(12.0).child(t(title, inter(21.0, 600.0), p.text)).child(t(note, BODY, p.muted)))
 }
 
+/// How a server ended that nobody stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crash {
+    pub code: Option<i32>,
+    /// How long ago it was started, such as `12m`.
+    pub started: String,
+}
+
+impl Crash {
+    /// Fits on one line, beside a label that says what it is about.
+    pub fn short(&self) -> String {
+        format!("Ended by itself{}", self.code.map_or(String::new(), |c| format!(" with code {c}")))
+    }
+
+    pub fn full(&self) -> String {
+        format!("The server ended by itself{} (started {} ago)", self.code.map_or(String::new(), |c| format!(" with code {c}")), self.started)
+    }
+}
+
 /// One project as the screens see it.
 #[derive(Clone, Default)]
 pub struct App {
@@ -308,7 +329,7 @@ pub struct App {
     /// The build is served, not the dev server.
     pub production: bool,
     /// How it ended, when nobody stopped it.
-    pub crashed: Option<String>,
+    pub crashed: Option<Crash>,
     /// The registered project; none for sample data.
     pub project: Option<uanops_core::registry::Project>,
     pub up: String,

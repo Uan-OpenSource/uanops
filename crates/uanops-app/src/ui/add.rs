@@ -349,6 +349,7 @@ fn page(form: El, s: &State, p: &Pal) -> El {
     if let Some(n) = &s.notice {
         out = out.child(row().key("notice").child(t(n.clone(), BODY, p.bad).wrap().w(0.0).grow(1.0).shrink()));
     }
+    out = out.children(super::copies::offer(s, p));
     let form = row().key("form").gap(40.0).items_start().child(form.shrink().min_w(0.0)).children(needs(s, p));
     // With several projects their list scrolls, and what is above and below it stays in view.
     if s.add.many.is_some() { out.child(form) } else { out.child(col().key("scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(form)) }

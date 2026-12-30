@@ -313,7 +313,7 @@ pub(crate) fn may_ask(host: &dyn Host, path: &str, manager: &str) -> Result<(), 
     if !["pnpm", "yarn"].contains(&manager) || settled(host, path) {
         return Ok(());
     }
-    Err(format!("{manager} was not asked for updates: it can run code of the project, whose packages were not installed on this machine yet. Install them once, then scan again."))
+    Err(format!("{manager} was not asked for updates: it can run code of the project, whose packages were not installed on this machine yet. Press Install packages on its Packages tab, or use `uanops patches reinstall`."))
 }
 
 /// Err when the `yarn` that answers in this folder is of the other generation: it would rewrite the lockfile.

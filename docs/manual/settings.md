@@ -41,6 +41,24 @@ A project whose script names a port keeps that one, and projects you already hav
 
 The folder that backups go into, and whether they are a `.tar.gz` or a `.zip`. See [Backups and archives](backup.md).
 
+## Copies of your list and settings
+
+UanOps copies its list of projects, its settings and its list of archives by itself: one a day when something changed. It keeps the last ten, and always the one with the most projects. An empty list is never copied.
+
+- **Back up now** makes one at once.
+- **Restore** beside a copy first shows what would change. **Restore this copy** then does it. No project leaves the list, and what is there now is kept as a copy first.
+- If your list is empty, for instance after the data folder was removed, UanOps offers to restore on its first page.
+
+A copy never holds the values of environment variables or the address of the webhook. When you restore, UanOps says which to enter again. Scans, logs and the history of updates are not in it either.
+
+The copies are beside the data folder, so removing that leaves them:
+
+- Windows: `%APPDATA%\UanOps-backups`
+- Linux, and inside WSL: `~/.local/share/uanops-backups`
+- Mac: `~/Library/Application Support/UanOps-backups`
+
+If you chose a folder for backups, the copies go into `UanOps` in there too. To use one from there, for instance after a disk failed, put the file into the folder above. It then shows up in the list.
+
 ## Assistants
 
 The command that lets Claude Code look at your projects through UanOps. See [Assistants](assistants.md).

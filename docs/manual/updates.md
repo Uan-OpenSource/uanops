@@ -13,6 +13,12 @@ UanOps installs updates in the project's own folder, on your computer. You try t
 
 Stop the project before you update it.
 
+## What comes along
+
+An update can bring other packages with it. **What comes along**, below the list, tries the ticked updates on a copy and shows which other packages would be added, removed or changed. Known vulnerabilities among them come first, and then what has to wait because it is too new. Nothing in the project changes. This works with npm and pnpm.
+
+The result of an update names them too, so you see them before you commit.
+
 ## Pages
 
 A build can pass while a page is broken. For a site, UanOps therefore starts the project, opens the home page and up to 7 pages linked from it, and stops the project again. It does this before and after the update and compares the two.
@@ -73,7 +79,7 @@ When they are done, **Commit finished** lists what is ready and commits it, or c
 
 ## Why an update is not offered
 
-- **Too new to install yet**: Safe Chain refuses versions younger than 48 hours, or the time you chose in **Settings**. The list shows them in a part of their own, with the hours left, and they cannot be ticked until then. When there is an older version that is old enough, the update can be ticked and says which one it goes to for now.
+- **Too new to install yet**: Safe Chain refuses versions younger than 48 hours, or the time you chose in **Settings**. The list shows them in a part of their own, with the hours left, and they cannot be ticked until then. When there is an older version that is old enough, the update can be ticked and says which one it goes to for now. Packages that an update brings along also go to a version that is old enough. When there is none that fits, that update is left out and says what it waits for, and the others are installed. With Yarn and Bun, Safe Chain then stops the whole update and everything is put back.
 - **Held back by another package**: a package that uses it does not accept the fixed version. UanOps says which one, and whether there is a newer release of it. You can still tick it on the project's own page. That forces the version with an override and may break the other package.
 - **On hold**: you pressed **Hold**. Press **Release** to be offered it again.
 - **No fix yet**: nobody has published a fixed version.
@@ -99,6 +105,8 @@ Each update has a default message, shown in grey. Type your own to replace it, o
 ## Reinstall
 
 If the installed packages differ from the lockfile, UanOps says so. **Reinstall** installs exactly what the lockfile says and changes neither `package.json` nor the lockfile.
+
+If none of the packages is installed, as after a fresh clone, the panel says **Packages are not installed**. Press **Install packages**. If you press **Start** first and the project cannot run without them, UanOps offers **Install and start**. Without a lockfile, install them once in the terminal, so that you decide on the versions.
 
 ## What was changed before
 

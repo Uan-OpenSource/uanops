@@ -42,6 +42,8 @@ The app for the Mac is made on a Mac, from the source archive of this same versi
 tools/build-mac.sh THIRD-PARTY-NOTICES.txt <folder>
 ```
 
+Run `cargo test --locked --workspace` there too. Some of the tests start the real Node.js, so they fail on a Mac without it.
+
 Copy the `.dmg` to `out/packages` and write the checksums again:
 
 ```bash

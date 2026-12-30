@@ -42,7 +42,14 @@ fn act_unseen(hosts: &Hosts, store: &dyn Store, p: &Project, what: Action) -> Re
     if what == Action::Start && p.pull_on_start {
         project::perform(host.as_ref(), p, &project::Task::Pull).map_err(|e| format!("pulling first failed: {e}"))?;
     }
-    act_on(host.as_ref(), p, what).map_err(|e| without_secrets(host.as_ref(), p, e))?;
+    // Some projects run without, so that is tried. One that does not is no crash: installing them settles it.
+    let bare = what != Action::Stop && crate::stale::bare(host.as_ref(), &p.path);
+    let begun = act_on(host.as_ref(), p, what);
+    if bare && fell(host.as_ref(), p, begun.as_ref().err()) {
+        let _ = host.stop(&p.id, GRACE);
+        return Err(BARE.into());
+    }
+    begun.map_err(|e| without_secrets(host.as_ref(), p, e))?;
     if what != Action::Stop {
         hosts.keep_awake(&p.host);
     }
@@ -55,6 +62,35 @@ fn without_secrets(host: &dyn Host, p: &Project, e: String) -> String {
         Ok(v) => v.hide(&e),
         Err(_) => "it could not be started. Its output may say why".into(),
     }
+}
+
+/// Whether a server without its packages ended. A package manager can take some seconds to find out that they are missing.
+fn fell(host: &dyn Host, p: &Project, error: Option<&String>) -> bool {
+    if let Some(e) = error {
+        return e.contains("stopped straight away");
+    }
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < end && !host.port_open(p.port).unwrap_or(true) {
+        match host.services().ok().and_then(|all| all.into_iter().find(|s| s.id == p.id)) {
+            Some(s) if s.alive => std::thread::sleep(Duration::from_millis(250)),
+            Some(s) => return !s.stopped,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Why a server did not start whose packages are not there.
+pub const BARE: &str = "its packages are not installed on this computer yet";
+
+/// Stops telling of a server that ended by itself. One that runs again meanwhile is left alone.
+pub fn dismiss_crash(hosts: &Hosts, store: &dyn Store, p: &Project) -> Result<(), String> {
+    let _lock = store.lock_patches(&p.id)?.ok_or(HELD)?;
+    let host = hosts.get(&p.host)?;
+    if host.services()?.iter().any(|s| s.id == p.id && !s.alive) {
+        host.stop(&p.id, GRACE)?;
+    }
+    Ok(())
 }
 
 const HELD: &str = "UanOps is changing its packages, cleaning up or deploying it right now. Try again when that is done";

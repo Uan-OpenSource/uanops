@@ -147,7 +147,7 @@ fn parts(left: El, side: El) -> El {
     }
     row().gap(12.0).child(scroll(left).h_full().w(0.0).grow(1.0).shrink()).child(scroll(side).h_full().w(340.0))
 }
-fn scroll(e: El) -> El {
+pub(super) fn scroll(e: El) -> El {
     col().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(e)
 }
 
@@ -176,7 +176,10 @@ fn overview(s: &State, i: usize, d: &Details, p: &Pal) -> El {
         out.child(line(p).key(format!("job-{label}")).hover(p.muted.alpha(0.14)).focusable(true).role("button").label(what.clone()).on_press(open(i, tab))
             .child(row().w(100.0).child(chip(label.into(), color))).child(body(what, p.text).grow(1.0).shrink().truncate()))
     };
-    if let Some(c) = &x.crashed { todo = job(todo, OUTPUT, "Crashed", p.bad, c.clone()); }
+    if let Some(c) = &x.crashed { todo = job(todo, OUTPUT, "Crashed", p.bad, c.short()); }
+    if x.crashed.is_some() {
+        todo = todo.child(row().px(14.0).pb(8.0).gap(12.0).items_center().child(body("Start it again, or stop being told.", p.muted).grow(1.0).shrink().truncate()).child(link("dismiss-crash".into(), "Dismiss", p).on_press(move |s: &mut State| crate::live::dismiss_crash(s, i))));
+    }
     if let Some(h) = d.health.as_ref().filter(|h| !h.ok) { todo = job(todo, OUTPUT, "Unhealthy", p.bad, format!("Health check: {}", h.says)); }
     if x.fix() > 0 {
         let names = if x.risky.is_empty() { String::new() } else { format!(": {}", x.risky.join(", ")) };

@@ -1,7 +1,7 @@
 //! Which overrides are still needed: each is left out on a copy, and what the package manager would then take is looked up.
 //! Nothing is installed, and nothing in the project changes.
 use crate::host::files::{self, Files};
-use crate::host::{Cancel, End, Host, Run};
+use crate::host::{Cancel, End, Host, Output, Run};
 use crate::packages::{self, Severity};
 use crate::registry::Project;
 use crate::{online, refused, stale, status, workspaces};
@@ -51,10 +51,10 @@ impl Checked {
     }
 }
 
-type Versions = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type Versions = BTreeMap<String, BTreeSet<String>>;
 
 /// Everything of a project that decides which versions are taken.
-struct Copy {
+pub(crate) struct Copy {
     manager: &'static str,
     lock: String,
     pkg: Value,
@@ -62,7 +62,7 @@ struct Copy {
     rest: Vec<(String, String)>,
 }
 impl Copy {
-    fn of(host: &dyn Host, p: &Project, manager: &'static str) -> Result<Copy, String> {
+    pub(crate) fn of(host: &dyn Host, p: &Project, manager: &'static str) -> Result<Copy, String> {
         let read = |f: &str| host.read_file(&format!("{}/{f}", p.path));
         let pkg: Value = serde_json::from_str(&read("package.json")?).map_err(|e| format!("package.json: {e}"))?;
         let mut rest: Vec<(String, String)> = [".npmrc", ".pnpmfile.cjs"].iter().filter_map(|f| Some((f.to_string(), read(f).ok()?))).collect();
@@ -109,39 +109,63 @@ impl Copy {
         let yaml = yaml.map(|y| if packages::yaml_overrides(&y).is_empty() { y.lines().filter(|l| l.trim_end() != "overrides:").map(|l| format!("{l}\n")).collect() } else { y });
         (pkg, yaml)
     }
+    /// Puts it all in a folder, without these overrides, and with the lockfile when that is to be kept.
+    pub(crate) fn lay(&self, host: &dyn Host, folder: &str, keys: &[&str], keep: bool) -> Result<(), String> {
+        let put = |f: &str, t: &str| files::write(host, format!("{folder}/{f}"), t);
+        if keys.is_empty() {
+            put("package.json", &self.pkg.to_string())?;
+            if let Some(y) = &self.yaml { put("pnpm-workspace.yaml", y)? }
+        } else {
+            let (pkg, yaml) = self.without(keys);
+            put("package.json", &pkg.to_string())?;
+            if let Some(y) = yaml { put("pnpm-workspace.yaml", &y)? }
+        }
+        self.rest.iter().try_for_each(|(f, t)| put(f, t))?;
+        if keep { put(if self.manager == "pnpm" { "pnpm-lock.yaml" } else { "package-lock.json" }, &self.lock)? }
+        Ok(())
+    }
     /// The versions that are taken without these overrides, keeping what the lockfile has where it still fits, or anew.
     fn resolve(&self, host: &dyn Host, p: &Project, keys: &[&str], keep: bool, cancel: &Cancel) -> Result<Versions, String> {
         let folder: String = files::ask(host, &Files::Temp)?;
         let r = (|| {
-            let put = |f: &str, t: &str| files::write(host, format!("{folder}/{f}"), t);
-            let (pkg, yaml) = self.without(keys);
-            put("package.json", &pkg.to_string())?;
-            self.rest.iter().try_for_each(|(f, t)| put(f, t))?;
-            if let Some(y) = yaml { put("pnpm-workspace.yaml", &y)? }
-            let (lock, argv): (_, &[&str]) = if self.manager == "pnpm" { ("pnpm-lock.yaml", &["pnpm", "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"]) } else { ("package-lock.json", &["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]) };
-            if keep { put(lock, &self.lock)? }
-            let mut run = Run::new(argv.iter().copied()).cwd(&folder).timeout(Duration::from_secs(180));
-            run.env = p.env.clone();
-            let out = host.run(&run.env("NODE_ENV", "development").env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0").env("CI", "true"), cancel)?;
-            let said = format!("{}\n{}", out.stdout, out.stderr);
-            match out.end {
-                End::Cancelled => return Err("cancelled".into()),
-                End::TimedOut => return Err(format!("{} gave no answer in 180 s", self.manager)),
-                End::Exited if out.ok() && !said.contains("ERR_PNPM_") => {}
-                End::Exited => {
-                    let bad: Vec<&str> = said.lines().map(str::trim).filter(|l| l.contains("ERR") || l.starts_with("npm error")).take(4).collect();
-                    return Err(refused::explain(host, p, if bad.is_empty() { format!("{} could not work out the versions", self.manager) } else { bad.join("\n") }));
-                }
-            }
-            let mut all = Versions::new();
-            for (n, v) in stale::locked(host, &folder, self.manager)? {
-                all.entry(n).or_default().insert(v);
-            }
-            Ok(all)
+            self.lay(host, &folder, keys, keep)?;
+            let out = settle(host, p, self.manager, &folder, command(self.manager).iter().map(|a| a.to_string()).collect(), cancel)?;
+            failed(host, p, self.manager, &out).map_or(Ok(()), Err)?;
+            Ok(versions(stale::locked(host, &folder, self.manager)?))
         })();
         let _ = files::remove(host, &folder);
         r
     }
+}
+/// Works out the lockfile, and nothing else.
+pub(crate) fn command(manager: &str) -> &'static [&'static str] {
+    if manager == "pnpm" { &["pnpm", "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"] } else { &["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"] }
+}
+pub(crate) fn versions(all: Vec<(String, String)>) -> Versions {
+    let mut out = Versions::new();
+    for (n, v) in all {
+        out.entry(n).or_default().insert(v);
+    }
+    out
+}
+/// Runs it in a copy. Err when it was stopped; whether it worked is for [`failed`].
+pub(crate) fn settle(host: &dyn Host, p: &Project, manager: &str, folder: &str, argv: Vec<String>, cancel: &Cancel) -> Result<Output, String> {
+    let mut run = Run::new(argv).cwd(folder).timeout(Duration::from_secs(180));
+    run.env = p.env.clone();
+    let out = host.run(&run.env("NODE_ENV", "development").env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0").env("CI", "true"), cancel)?;
+    match out.end {
+        End::Cancelled => Err("cancelled".into()),
+        End::TimedOut => Err(format!("{manager} gave no answer in 180 s")),
+        End::Exited => Ok(out),
+    }
+}
+pub(crate) fn failed(host: &dyn Host, p: &Project, manager: &str, out: &Output) -> Option<String> {
+    let said = format!("{}\n{}", out.stdout, out.stderr);
+    if out.ok() && !said.contains("ERR_PNPM_") {
+        return None;
+    }
+    let bad: Vec<&str> = said.lines().map(str::trim).filter(|l| l.contains("ERR") || l.starts_with("npm error")).take(4).collect();
+    Some(refused::explain(host, p, if bad.is_empty() { format!("{manager} could not work out the versions") } else { bad.join("\n") }))
 }
 
 /// Takes these overrides out of the project's own files. Err when one of them is not there any more.
@@ -164,18 +188,18 @@ pub(crate) fn remove(host: &dyn Host, p: &Project, manager: &'static str, keys: 
 }
 
 /// What is in `now` and not in `was`.
-fn added(was: &Versions, now: &Versions) -> Versions {
+pub(crate) fn added(was: &Versions, now: &Versions) -> Versions {
     now.iter().filter_map(|(n, v)| {
         let more: BTreeSet<String> = v.iter().filter(|x| was.get(n).is_none_or(|w| !w.contains(*x))).cloned().collect();
         (!more.is_empty()).then(|| (n.clone(), more))
     }).collect()
 }
-fn moved(was: &Versions, now: &Versions) -> Vec<(String, String, String)> {
+pub(crate) fn moved(was: &Versions, now: &Versions) -> Vec<(String, String, String)> {
     let list = |v: Option<&BTreeSet<String>>| v.map(|v| v.iter().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
     was.keys().chain(now.keys()).collect::<BTreeSet<_>>().into_iter().filter(|n| was.get(*n) != now.get(*n)).map(|n| (n.clone(), list(was.get(n)), list(now.get(n)))).collect()
 }
 /// What is known about these versions.
-fn known(host: &dyn Host, p: &Project, versions: &Versions, cancel: &Cancel) -> Result<Vec<Back>, String> {
+pub(crate) fn known(host: &dyn Host, p: &Project, versions: &Versions, cancel: &Cancel) -> Result<Vec<Back>, String> {
     let mut out: Vec<Back> = online::known(host, &p.env, versions, cancel)?.into_iter().map(|k| Back { package: k.package, version: k.version, severity: k.severity, title: k.title }).collect();
     out.dedup();
     Ok(out)

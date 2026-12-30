@@ -393,13 +393,27 @@ pub(crate) fn script(text: &str) -> String {
     format!("{own}{text}")
 }
 
+/// Closes a port and waits until it is closed. A program that another test starts in that moment holds a copy of it until it runs.
+#[cfg(test)]
+pub(crate) fn let_go(l: std::net::TcpListener) {
+    let at = l.local_addr().unwrap();
+    drop(l);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    // Connecting to a free port can meet itself, as in `port_open`.
+    while std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_millis(300)).is_ok_and(|s| s.local_addr().ok() != s.peer_addr().ok()) {
+        assert!(std::time::Instant::now() < end, "{at} stays open");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn free_port() -> u16 {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     loop {
         let n = std::process::id().wrapping_mul(97).wrapping_add(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let port = 20_000 + (n % 12_000) as u16;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            let_go(l);
             return port;
         }
     }

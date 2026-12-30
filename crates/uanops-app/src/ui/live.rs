@@ -61,7 +61,13 @@ pub(super) fn notice(s: &State, p: &Pal) -> El {
     let Some(text) = &s.notice else { return el().h(0.0) };
     row().px(14.0).py(9.0).gap(14.0).items_center().radius(8.0).fill(p.surface).border(1.0, if s.notice == s.said { p.line } else { p.bad.alpha(0.55) })
         .child(t(text.clone(), BODY, p.text).grow(1.0).shrink().wrap())
-        .children(results(s, p)).children((s.notice != s.said).then(|| copy("cp-notice", s, "", "Copy this message", p, |s| uanops_core::veil::Veil::default().hide(s.notice.as_deref().unwrap_or_default())))).child(link("notice".into(), "Dismiss", p).on_press(|s: &mut State| s.notice = None))
+        .children(results(s, p)).children(install_first(s, p)).children((s.notice != s.said).then(|| copy("cp-notice", s, "", "Copy this message", p, |s| uanops_core::veil::Veil::default().hide(s.notice.as_deref().unwrap_or_default())))).child(link("notice".into(), "Dismiss", p).on_press(|s: &mut State| s.notice = None))
+}
+
+/// The way out, beside the message that its packages are missing.
+fn install_first(s: &State, p: &Pal) -> Option<El> {
+    let (id, _) = s.bare.as_ref().filter(|_| s.notice.as_ref().is_some_and(|n| n.ends_with(uanops_core::control::BARE)))?;
+    (!s.busy.contains_key(id)).then(|| secondary("install-start", "Install and start", p).on_press(crate::live::install_and_start))
 }
 
 /// Why a scan is incomplete, in full: the end of such a message often says what to do.
@@ -249,7 +255,7 @@ pub(super) fn title(s: &State, x: &App, width: Option<f32>, p: &Pal) -> El {
         None if x.ours && x.production => (format!("Production build running on port {}", x.port), p.good),
         None if x.ours => (format!("Running on port {}", x.port), p.good),
         None if x.on => (format!("Port {} is in use, but UanOps did not start it", x.port), p.warn),
-        None if x.crashed.is_some() => (x.crashed.clone().unwrap(), p.bad),
+        None if x.crashed.is_some() => (x.crashed.as_ref().unwrap().full(), p.bad),
         None if x.checking => ("Checking".into(), p.muted),
         None => (format!("Stopped, uses port {}", x.port), p.muted),
     };
@@ -362,7 +368,7 @@ pub(super) fn packages(s: &State, x: &App, p: &Pal) -> El {
         .child(row().h(28.0).px(14.0).gap(12.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line)
             .child(patch::tick_all(s, x, p)).children(h(0, "Package", false)).children(h(1, "Installed", false)).children(h(2, "Update to", false)).children(h(3, "Size", true)).children(h(4, "Security", true))
             .child(row().w(0.0).grow(1.0).shrink().children(notable.then(|| th(s, "packages", 5, "Notes", true, p)))).child(right(66.0, el())))
-        .child(rest(rows, whole)).children(patch::bar(s, x, p));
+        .child(rest(rows, whole)).children(super::along::panel(s, x, p)).children(patch::bar(s, x, p));
     let overrides = scan.map_or(&[][..], |c| &c.overrides);
     let mut list = col();
     for o in overrides {

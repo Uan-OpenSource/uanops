@@ -11,11 +11,13 @@ pub fn program() -> Result<std::path::PathBuf, String> {
 
 pub mod add;
 pub mod alarms;
+pub mod along;
 pub mod archive;
 pub mod backup;
 pub mod agent;
 pub mod browser;
 pub mod builds;
+pub mod copies;
 pub mod control;
 #[cfg(target_os = "linux")]
 pub mod desktop;

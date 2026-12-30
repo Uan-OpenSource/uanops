@@ -428,7 +428,8 @@ mod tests {
         b.git("shop", &["commit", "-qm", "one"]);
         b.put("shop/.env.local", "KEY=secret");
         b.put("shop/node_modules/x/big.js", &"x".repeat(2 << 20));
-        let id = b.add("Shop", "shop", 4391);
+        // One of its own: another test may just be listening on it.
+        let id = b.add("Shop", "shop", crate::store::free_port());
         (b, id)
     }
     fn go(b: &Bench, id: &str, tell: &dyn Fn(Step)) -> Result<Done, String> {
@@ -485,6 +486,7 @@ mod tests {
     #[test]
     fn goes_away_and_comes_back() {
         let (b, id) = shop("arch-round");
+        let port = b.store.load_registry().unwrap().projects[0].port;
         // What a link leads to is never followed, only the link goes.
         b.put("keep/precious.txt", "mine");
         std::os::unix::fs::symlink(b.at("keep"), b.dir.join("shop/node_modules/out")).unwrap();
@@ -500,7 +502,7 @@ mod tests {
         assert_eq!(all(Some(&b.hosts), &b.store).unwrap()[0].1, State::Here);
 
         let u = backup::unpack(&b.hosts, &b.store, &HostId::Local, &d.what.file, &b.at("shop"), &Cancel::default()).unwrap();
-        assert_eq!(backup::list(&b.store, &u).unwrap(), (id, 4391));
+        assert_eq!(backup::list(&b.store, &u).unwrap(), (id, port));
         assert_eq!(std::fs::read_to_string(b.dir.join("shop/.env.local")).unwrap(), "KEY=secret");
         assert_eq!(b.git("shop", &["status", "--porcelain"]), "");
         assert!(all(Some(&b.hosts), &b.store).unwrap().is_empty() && std::path::Path::new(&d.what.file).exists());
@@ -645,9 +647,9 @@ mod tests {
         assert!(run(&b.hosts, &b.store, &part, &Ask::default(), &b.at("safe"), &|_| {}, &Cancel::default()).is_err());
         crate::add::remove(&b.store, &part).unwrap();
 
-        let port = std::net::TcpListener::bind(("127.0.0.1", 4391)).unwrap();
+        let port = std::net::TcpListener::bind(("127.0.0.1", b.store.load_registry().unwrap().projects[0].port)).unwrap();
         no("Stop it first");
-        drop(port);
+        crate::store::let_go(port);
 
         b.store.change_archives(&mut |all| { all.push(Archived { at_ms: 1, id: "old".into(), name: "Old".into(), host: HostId::Local, folder: b.at("old"), file: b.at("shop/old.zip"), bytes: 1, made_ms: 1, going: None, online: None }); Ok(()) }).unwrap();
         no("The archive of Old is in this folder");

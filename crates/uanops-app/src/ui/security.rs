@@ -332,6 +332,9 @@ fn side(s: &State, p: &Pal) -> El {
     if let Some(n) = a.likely {
         about.push(("Attack within 30 days", format!("{:.1}% likely", n as f32 / 10.0), if n >= 100 { p.warn } else { p.text }));
     }
+    if a.early {
+        about.push(("New", "Not in OSV yet".into(), p.warn));
+    }
     if !a.seen_by.is_empty() {
         about.push(("Found by", a.seen_by.join(", "), p.text));
     }

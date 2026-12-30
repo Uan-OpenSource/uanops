@@ -111,6 +111,9 @@ pub const USAGE: &str = "usage: uanops <command>
   release check [--json]                      whether a newer UanOps has been published
   settings list [--json]                      the choices for UanOps as a whole
   settings set <name> <value>                 change one; the window follows
+  settings copies [--json]                    the copies of the list and settings, newest first
+  settings copy                               make one now
+  settings restore <copy> [--yes]             what restoring one changes; with --yes, do it
   schedule status|on|off                      whether the system runs what is due every hour while no window is open
   schedule run [--now]                        do what is due; --now does everything that is turned on
   vercel list <id> [--json]                   the latest deployments of a project that is linked to Vercel
@@ -417,7 +420,7 @@ fn print_found(p: &Project, s: &Scan, t: &tools::About) {
     for f in s.found_by(t.name) {
         println!("  {:<9} {} {}", f.severity.word(), f.package, f.current.as_deref().unwrap_or(""));
         for a in f.advisories.iter().filter(|a| a.seen_by.iter().any(|b| b == t.name)) {
-            println!("            {}: {}", a.id().unwrap_or("no number"), a.title);
+            println!("            {}: {}{}", a.number().unwrap_or("no number"), a.title, if a.early { " (new, not in the OSV database yet)" } else { "" });
         }
         for u in packages::updates(p, s).iter().filter(|u| u.package == f.package) {
             println!("            {}", u.held_why().unwrap_or_else(|| u.to.as_ref().map_or("No fixed version yet".into(), |v| format!("Fixed in {v}"))));
@@ -558,6 +561,7 @@ fn ago(ms: u64) -> String {
     match packages::now_ms().saturating_sub(ms) / 60_000 { m @ 0..60 => format!("{m}m"), m @ 60..1440 => format!("{}h", m / 60), m => format!("{}d", m / 1440) }
 }
 pub fn settings(args: &[String]) -> Result<(), Fail> {
+    use uanops_core::copies;
     use uanops_core::settings::{Change, NAMES, change};
     let store = JsonStore::new(data_dir()?);
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -593,7 +597,26 @@ pub fn settings(args: &[String]) -> Result<(), Fail> {
             let s = change(&store, &Change::parse(name, if typed.is_empty() { value } else { &typed }).map_err(Fail::Usage)?)?;
             println!("{name} is now {}", if name == "webhook" && !s.webhook.url.is_empty() { s.webhook.host() } else { value });
         }
-        _ => return Err(Fail::Usage("expected `settings list` or `settings set <name> <value>`".into())),
+        ["copies"] => {
+            let all = copies::list(&store)?;
+            if all.is_empty() { println!("There are none yet."); }
+            for k in all { println!("{:<40} {:>4} {}", k.file, k.projects, if k.projects == 1 { "project" } else { "projects" }); }
+        }
+        ["copies", "--json"] => println!("{}", serde_json::to_string_pretty(&copies::list(&store)?).unwrap()),
+        ["copy"] => println!("{}", if copies::make(&store, uanops_core::packages::now_ms())? { "Made a copy of the list and settings." } else { "The last copy is the same already." }),
+        ["restore", file, ref rest @ ..] if rest.is_empty() || rest == ["--yes"] => {
+            let yes = !rest.is_empty();
+            let c = if yes { copies::restore(&store, file, uanops_core::packages::now_ms())? } else { copies::compare(&store, file)? };
+            let say = |what: &str, all: &[String]| if !all.is_empty() { println!("{what}: {}", all.join(", ")) };
+            say("Back in the list", &c.back);
+            say("With their own settings of then", &c.changed);
+            say("Not in the copy, and staying", &c.stay);
+            if c.settings { println!("The settings of UanOps become as they were."); }
+            if c.archives > 0 { println!("Archives back in the list: {}", c.archives); }
+            say("To be entered again, because copies hold no secrets", &c.enter);
+            println!("{}", if c.is_none() { "Nothing changes: all of it is as it was then." } else if yes { "Restored." } else { "Nothing was changed. Add --yes to do it." });
+        }
+        _ => return Err(Fail::Usage("expected `settings list`, `set <name> <value>`, `copies`, `copy` or `restore <copy>`".into())),
     }
     Ok(())
 }

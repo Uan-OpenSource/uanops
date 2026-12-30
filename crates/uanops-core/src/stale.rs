@@ -18,6 +18,26 @@ pub struct Stale {
     pub installed: Option<String>,
 }
 
+/// Whether the project asks for packages and none is installed, as after a fresh clone. Also looks in the folders above, as
+/// Node.js does. What cannot be read is no reason to say so.
+pub fn bare(host: &dyn Host, path: &str) -> bool {
+    let Some(pkg) = host.read_file(&format!("{path}/package.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return false };
+    if !["dependencies", "devDependencies"].iter().any(|k| pkg[k].as_object().is_some_and(|o| !o.is_empty())) {
+        return false;
+    }
+    let mut at = path.trim_end_matches(['/', '\\']);
+    loop {
+        // Yarn can keep them in one file instead.
+        if host.is_dir(&format!("{at}/node_modules")).unwrap_or(true) || host.read_file(&format!("{at}/.pnp.cjs")).is_ok() {
+            return false;
+        }
+        match at.rfind(['/', '\\']) {
+            Some(n) if n > 0 => at = &at[..n],
+            _ => return true,
+        }
+    }
+}
+
 /// Compares the lockfile with the record the package manager keeps of what it installed.
 pub fn stale(host: &dyn Host, path: &str, manager: &str) -> Result<Vec<Stale>, String> {
     if ["yarn", "bun"].contains(&manager) {
@@ -229,5 +249,24 @@ mod tests {
         assert_eq!(importers(pnpm)["apps/web"]["b"], "0.9.0");
         let six = "lockfileVersion: '6.0'\n\ndependencies:\n  b:\n    specifier: ^1.0.0\n    version: 1.0.4(c@2.0.0)\n\npackages:\n\n  /b@1.0.4:\n    dev: false\n";
         assert_eq!(importers(six)[""].clone().into_iter().collect::<Vec<_>>(), [pair("b", "1.0.4")]);
+    }
+
+    #[test]
+    fn a_fresh_clone_has_no_packages() {
+        let tmp = crate::store::TempDir::new();
+        let host = crate::host::LocalHost::at(&tmp.0);
+        let app = tmp.0.join("work/app");
+        std::fs::create_dir_all(&app).unwrap();
+        let is = || bare(&host, app.to_str().unwrap());
+        assert!(!is(), "no package.json, nothing to say");
+        std::fs::write(app.join("package.json"), r#"{"scripts":{"dev":"node x.js"},"dependencies":{}}"#).unwrap();
+        assert!(!is(), "it asks for nothing");
+        std::fs::write(app.join("package.json"), r#"{"devDependencies":{"gull":"1.0.0"}}"#).unwrap();
+        assert!(is());
+        std::fs::write(app.join(".pnp.cjs"), "").unwrap();
+        assert!(!is(), "Yarn keeps them elsewhere");
+        std::fs::remove_file(app.join(".pnp.cjs")).unwrap();
+        std::fs::create_dir(tmp.0.join("work/node_modules")).unwrap();
+        assert!(!is(), "a workspace has them in the folder above");
     }
 }

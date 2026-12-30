@@ -1,7 +1,8 @@
 """What a person does with UanOps. Each journey checks the result outside the window too: files, Git, ports, processes."""
-import fcntl, hashlib, json, os, shutil, signal, subprocess, tarfile, time, zipfile
+import datetime, fcntl, hashlib, json, os, shutil, signal, subprocess, tarfile, time, zipfile
 from urllib.parse import unquote
 
+from registry import TRIED
 from ui import free_port, web, windows_path
 
 
@@ -209,7 +210,7 @@ def crash(r):
     r.until('the server answers', lambda: web(port))
     a.see(f'Running on port {port}')
     web(port, '/crash')
-    a.see('Ended by itself with code 3')
+    a.see('ended by itself with code 3')
     a.picture('crashed')
     a.tap('tab-1')
     a.see('the tide went out')
@@ -225,8 +226,47 @@ def crash(r):
     said = r.until('it starts again', lambda: web(port))
     a.see(f'Running on port {port}')
     os.kill(pid_of(said), signal.SIGKILL)
-    a.see('Ended by itself')
+    a.see('ended by itself')
     r.check('it is not started again unasked', web(port) is None)
+    r.until('it can be dismissed', lambda: a.has('dismiss-crash'))
+    a.picture('dismiss')
+    a.tap('dismiss-crash')
+    a.see(f'Stopped, uses port {port}')
+    r.check('it can be dismissed without starting it', not a.shows('ended by itself') and web(port) is None)
+
+
+def fresh_clone(r):
+    """A project whose packages are not installed yet: starting it offers to install them, and so does its Packages tab."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    # It needs one as soon as it starts, after longer than UanOps waits for a command that is missing.
+    code = (d / 'server.js').read_text()
+    (d / 'server.js').write_text("setTimeout(() => {\nrequire('gull')\n" + code + '}, 1500)\n')
+    r.git(d, 'commit', '-qam', 'Need it at once')
+    lock = (d / 'package-lock.json').read_bytes()
+    shutil.rmtree(d / 'node_modules')
+    r.uanops('patches', 'scan', 'tidepool')
+    a = r.open()
+    a.find('tidepool')
+    a.tap('start')
+    a.see('its packages are not installed on this computer yet', 30)
+    r.check('that is not called a crash', not a.shows('ended by itself'))
+    r.check('nothing is installed unasked', not (d / 'node_modules').exists())
+    a.picture('not-started')
+    a.tap('tab-3')
+    a.see('Packages are not installed')
+    a.see('Install packages')
+    a.picture('packages')
+    a.tap('install-start')
+    r.until('it installs them and starts', lambda: web(port), 90)
+    r.check('they are there', installed(d, 'gull') == '1.0.0')
+    r.check('the lockfile is as it was', (d / 'package-lock.json').read_bytes() == lock)
+    r.until('the panel is gone', lambda: not a.shows('Packages are not installed'))
+    a.tap('tab-0')
+    a.see(f'Running on port {port}')
+    a.picture('running')
+    a.tap('stop')
+    a.see(f'Stopped, uses port {port}')
 
 
 def reopen(r):
@@ -265,7 +305,7 @@ def reopen(r):
     r.until('it crashes while UanOps is closed', lambda: web(port) is None)
     a = r.open()
     a.find('tidepool')
-    a.see('Ended by itself')
+    a.see('ended by itself')
     a.picture('crashed-while-closed')
 
 
@@ -1030,7 +1070,7 @@ def new_tool(r):
     r.shop('tidepool')
     d = r.kept / 'tools/cve-lite'
     d.mkdir(parents=True)
-    r.sh('npm', 'install', '--no-audit', '--no-fund', '--save-exact', 'cve-lite-cli@1.50.0', cwd=d)
+    r.sh('npm', 'install', '--no-audit', '--no-fund', '--save-exact', f'cve-lite-cli@{TRIED}', cwd=d)
     installed = lambda: json.loads((d / 'node_modules/cve-lite-cli/package.json').read_text())['version']
     # In place of Safe Chain's list of malware.
     gate = r.kept / 'tools/safe-chain/node_modules'
@@ -1053,11 +1093,11 @@ def new_tool(r):
     a.tap('early-cve-lite')
     a.see('1.99.0 came out 7h ago. Bad versions are usually found within two days.')
     r.check('the button keeps its place', a.still('early-cve-lite') == where, (where, a.place('early-cve-lite')))
-    r.check('the first press installs nothing', installed() == '1.50.0' and file not in npm.asked)
+    r.check('the first press installs nothing', installed() == TRIED and file not in npm.asked)
     a.picture('asks')
     a.tap('early-cve-lite')
     a.see('known malware: cve-lite-cli@1.99.0', 60)
-    r.check('malware is refused before it is downloaded', installed() == '1.50.0' and file not in npm.asked)
+    r.check('malware is refused before it is downloaded', installed() == TRIED and file not in npm.asked)
 
     # Clean, but this registry cannot say who published it.
     malware.write_text('export const openMalwareDatabase = async () => ({ isMalware: () => false })\n')
@@ -1065,9 +1105,9 @@ def new_tool(r):
         done = subprocess.run([str(r.binary), 'tools', 'update', 'cve-lite', *r.at, *more], cwd=r.data.parent, env=r.env, capture_output=True, text=True, timeout=60)
         return done.stdout + done.stderr
     said = update()
-    r.check('the command does not install it unasked', '--now' in said and installed() == '1.50.0', said)
+    r.check('the command does not install it unasked', '--now' in said and installed() == TRIED, said)
     said = update('--now')
-    r.check('what npm cannot confirm is put back', 'could not confirm who published' in said and 'The old version is back' in said and installed() == '1.50.0', said)
+    r.check('what npm cannot confirm is put back', 'could not confirm who published' in said and 'The old version is back' in said and installed() == TRIED, said)
 
 
 def alarms(r):
@@ -1204,6 +1244,128 @@ def held(r):
     r.until('nothing waits any more, without a scan', lambda: a.has('tick-kelp') and not a.shows('Too new to install yet'))
 
 
+def held_inside(r):
+    """An update whose new version brings along a package that is too new takes an older one of that, and does not fail."""
+    npm = r.npm()
+    hour_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+    npm.times[('eddy', '1.1.0')] = hour_ago.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+    d, port = r.shop('tidepool')
+    about = json.loads((d / 'package.json').read_text()) | {'dependencies': {'swell': '1.0.0'}}
+    (d / 'package.json').write_text(json.dumps(about, indent=2) + '\n')
+    r.sh('npm', 'install', '--no-audit', '--no-fund', cwd=d)
+    r.git(d, 'commit', '-qam', 'Swell')
+    # npm knows every version of eddy from before, as on a computer that is used.
+    r.sh('npm', 'view', 'eddy', 'versions', cwd=d)
+    stand_in_gate(r).write_text('eddy@1.1.0\n')
+    r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'on')
+    r.uanops('patches', 'scan', 'tidepool')
+    npm.asked.clear()
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-3')
+    r.until('it is offered', lambda: a.has('tick-swell'))
+    if not a.ticked('tick-swell')[1]:
+        a.tap('tick-swell')
+    a.tap('update')
+    r.until('it is done and the person decides', lambda: a.has('undo-update'), 90)
+    a.picture('updated')
+    locked = {k: v['version'] for k, v in json.loads((d / 'package-lock.json').read_text())['packages'].items() if k}
+    r.check('what came along is old enough', locked.get('node_modules/swell') == '1.0.1' and locked.get('node_modules/eddy') == '1.0.0', locked)
+    r.check('nothing too new was asked for', not [x for x in npm.asked if x.endswith('eddy-1.1.0.tgz')], npm.asked)
+
+
+def copies(r):
+    """The list and settings come back after the data folder is gone, but nothing secret was in the copy."""
+    r.npm()
+    r.shop('tidepool')
+    d, _ = r.shop('driftwood')
+    r.uanops('projects', 'set', 'tidepool', 'env', 'API_KEY=hush-hush')
+    r.uanops('projects', 'set', 'driftwood', 'hold', 'chalk')
+    r.uanops('settings', 'set', 'theme', 'light')
+    kept = r.data.with_name(r.data.name + '-backups')
+    a = r.open()
+    r.until('there is a copy without asking', lambda: len(list(kept.glob('uanops-*.json'))) == 1)
+    first = next(kept.glob('uanops-*.json'))
+    r.check('nothing secret is in it', 'hush' not in first.read_text())
+    a.tap('nav-7')
+    a.see('Copies of your list and settings')
+    a.see('with 2 projects')
+    a.close()
+
+    shutil.rmtree(r.data)
+    a = r.open()
+    a.see('Your list is empty, but there is a copy of it')
+    a.picture('offer')
+    a.tap('copy-back')
+    r.until('both are back', lambda: {p['id'] for p in r.registry()} == {'tidepool', 'driftwood'})
+    a.see('To be entered again: tidepool: API_KEY')
+    a.picture('back')
+    r.check('as they were', next(p['holds'] for p in r.registry() if p['id'] == 'driftwood') == ['chalk'], r.registry())
+    r.check('with the settings', json.loads((r.data / 'settings.json').read_text())['light'] is True)
+    r.check('and the copy is still there', first.exists())
+
+    # A change made by mistake.
+    r.uanops('projects', 'set', 'driftwood', 'release', 'chalk')
+    now = json.loads((r.data / 'registry.json').read_text())
+    now['projects'] = [p for p in now['projects'] if p['id'] != 'tidepool']
+    (r.data / 'registry.json').write_text(json.dumps(now))
+    a.tap('nav-7')
+    a.tap(f'kept-{first.name}')
+    a.see('1 project comes back: tidepool.')
+    a.see('1 project gets its own settings of then: driftwood.')
+    a.picture('compared')
+    r.check('looking changes nothing', [(p['id'], p.get('holds')) for p in r.registry()] == [('driftwood', None)], r.registry())
+    a.tap('copy-restore')
+    r.until('it is as it was', lambda: {p['id']: p.get('holds') for p in r.registry()} == {'driftwood': ['chalk'], 'tidepool': None})
+    r.until('what was there is a copy too', lambda: any(json.loads(f.read_text())['by'] == 'restore' for f in kept.glob('uanops-*.json')))
+    r.check('the projects themselves are untouched', r.git(d, 'status', '--porcelain') == '')
+
+
+def comes_along(r):
+    """What the ticked updates bring along is shown before, and one that has to wait for that does not stop the others."""
+    npm = r.npm()
+    hour_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+    npm.times[('eddy', '1.1.0')] = hour_ago.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+    d, port = r.shop('tidepool')
+    about = json.loads((d / 'package.json').read_text()) | {'dependencies': {'swell': '1.0.0', 'spray': '1.0.0', 'squall': '1.0.0'}}
+    (d / 'package.json').write_text(json.dumps(about, indent=2) + '\n')
+    r.sh('npm', 'install', '--no-audit', '--no-fund', cwd=d)
+    r.git(d, 'commit', '-qam', 'Three')
+    stand_in_gate(r).write_text('eddy@1.1.0\n')
+    r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'on')
+    r.uanops('patches', 'scan', 'tidepool')
+    npm.asked.clear()
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-3')
+    r.until('all three are offered', lambda: all(a.has(f'tick-{n}') for n in ('swell', 'spray', 'squall')))
+    for n in ('swell', 'spray', 'squall'):
+        if not a.ticked(f'tick-{n}')[1]:
+            a.tap(f'tick-{n}')
+    a.see('Runs before and after')
+    before = a.still('comes-along'), a.still('update')
+    a.tap('comes-along')
+    r.until('it says what comes along', lambda: a.shows('with it'), 60)
+    a.picture('along')
+    r.check('no button moved', (a.place('comes-along'), a.place('update')) == before)
+    r.check('a known vulnerability comes first', a.shows('gull 1.0.0 has a known vulnerability: Steals chips (high)'), a.texts())
+    r.check('one has to wait', a.shows('spray was left out: eddy 1.1.0 is too new. Try again in '), a.texts())
+    r.check('and the older one that is taken', a.shows('new, 1.0.0'), a.texts())
+    r.check('nothing changed in the project', r.git(d, 'status', '--porcelain') == '')
+    r.check('and nothing was downloaded', not [x for x in npm.asked if x.endswith('.tgz')], npm.asked)
+    a.tap('tick-squall')
+    a.see('Something else is ticked now.')
+    a.tap('tick-squall')
+    a.tap('update')
+    r.until('it is done and the person decides', lambda: a.has('undo-update'), 90)
+    a.picture('updated')
+    locked = {k: v['version'] for k, v in json.loads((d / 'package-lock.json').read_text())['packages'].items() if k}
+    r.check('the others were made', [locked.get(f'node_modules/{n}') for n in ('swell', 'squall', 'spray', 'eddy')] == ['1.0.1', '1.0.1', '1.0.0', '1.0.0'], locked)
+    r.check('it says what was left out', a.shows('Left out: eddy 1.1.0 is too new'), a.texts())
+    r.check('and what came in', a.shows('brought in a known vulnerability: gull 1.0.0') and a.shows('Came along:'), a.texts())
+    r.check('nothing too new was asked for', not [x for x in npm.asked if x.endswith('eddy-1.1.0.tgz')], npm.asked)
+
+
 def held_override(r):
     """Fixing overrides leaves alone what fits already, and never asks for a version that Safe Chain still holds back."""
     npm = r.npm()
@@ -1242,6 +1404,70 @@ else fs.writeFileSync('cve-lite-scan-1.json', JSON.stringify({ complete: true, f
     r.check('the ranges are there, and the one that has to wait is as it was', forced() == {'kelp': '>=1.0.0 <2', 'dune': '>=1.0.0 <2', 'cove': '>=1.0.0'}, forced())
     r.check('nothing too new was asked for', not [x for x in npm.asked if x.endswith(('kelp-1.1.0.tgz', 'dune-1.2.0.tgz', 'cove-1.0.0.tgz'))], npm.asked)
     r.check('it says what waits, and for how long', a.shows('Left out: 1.0.0 is too new') and a.shows('Try again in 5 hours') and a.shows('1.2.0 is too new'), a.texts())
+
+
+def all_in(text, *parts):
+    return not [x for x in parts if x not in text]
+
+
+def early(r):
+    """A vulnerability that only CVE Lite knows, because OSV does not list it yet, counts like any other. What it says about overrides can be copied."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'off')
+    bin = r.kept / 'tools/cve-lite/node_modules/.bin/cve-lite'
+    bin.parent.mkdir(parents=True)
+    new = lambda cve, name, severity, fix, says: {'cve': cve, 'package': {'name': name, 'version': '1.0.0'}, 'severity': severity, 'fixVersion': fix, 'majorUpgrade': False, 'direct': True, 'paths': [['project', name]], 'summary': says}
+    about = [{'ruleId': rule, 'severity': 'medium', 'package': {'name': name}, 'message': says, 'details': f'{name} is too wide.', 'references': ['https://example.com/' + rule]} for rule, name, says in (('OA011', 'kelp', 'Lets in a new major version'), ('OA008', 'dune', 'Is not applied'))]
+    report = {'complete': True, 'findings': [], 'overrideFindings': about, 'earlyCveFindings': [
+        new('CVE-2026-1111', 'gull', 'high', '1.0.1', 'gull before 1.0.1 lets crafted mail change the sender.'), new('CVE-2026-2222', 'limpet', 'medium', None, 'limpet can hang on a long pattern')]}
+    bin.write_text(f"#!/usr/bin/env node\nrequire('fs').writeFileSync('cve-lite-scan-1.json', {json.dumps(json.dumps(report))})\n")
+    bin.chmod(0o755)
+    r.uanops('patches', 'scan', 'tidepool')
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-6')
+    a.see('gull before 1.0.1')
+    r.check('both are there and marked as new', a.texts().count('New') == 2 and a.shows('limpet can hang'), a.texts())
+    r.check('nothing says that there are none', not a.shows('No known vulnerabilities') and not a.shows('No vulnerable packages'), a.texts())
+    r.check('the one without a fix says so', a.shows('No fix yet'), a.texts())
+    # The first is one that npm knows too.
+    a.tap('found-1')
+    a.see('not in the OSV database yet')
+    r.check('with its number', a.shows('CVE-2026-1111'), a.texts())
+    a.picture('open')
+    wide = lambda key: a.place(key)[2]
+    a.tap('rule OA011')
+    a.see('kelp is too wide.')
+    r.check('the overrides are in the large window', wide('rule OA011') > 500, a.place('rule OA011'))
+    a.picture('override')
+    a.do('window.resize', width=900, height=560)
+    r.until('the window is small', lambda: wide('rule OA011') < 700)
+    a.do('action', action='scrollIntoView', key='record', revision=a.do('tree')['revision'])
+    r.until('what is lowest can be reached in a small window', lambda: (at := a.place('record')) and 0 < at[1] < 560 - at[3])
+    a.picture('small')
+    a.tap('record')
+    r.until('the change log is shown in a small window', lambda: a.shows('Nothing was changed yet') or a.shows('Nothing yet.') or (a.place('record-0') or (0,) * 4)[3] > 20)
+    a.picture('small-log')
+    a.tap('record')
+    a.do('window.resize', width=1200, height=860)
+    r.until('the window is large again', lambda: wide('rule OA011') > 500)
+
+    def pasted(key):
+        a.tap('tab-6')
+        a.tap(key)
+        r.until(f'{key} says that it copied', lambda: any(e.get('key') == key and e.get('label') == 'Copied' for e in a.all()))
+        a.tap('tab-1')
+        a.tap('find-output')
+        a.press('a', cmd=True)
+        a.press('v', cmd=True)
+        return r.until('it can be pasted', lambda: next((e.get('text') for e in a.all() if e.get('key') == 'find-output'), None))
+    one, all = pasted('cp-override'), pasted('cp-overrides')
+    r.check('one rule is copied with its project', all_in(one, 'tidepool', str(d), 'OA011', 'kelp is too wide.', 'https://example.com/OA011') and 'OA008' not in one, one)
+    r.check('and all of them', all_in(all, 'OA011', 'OA008', 'dune is too wide.'), all)
+    a.tap('nav-3')
+    a.see('limpet can hang')
+    a.picture('security')
 
 
 def tools(r):
@@ -1509,9 +1735,9 @@ for (const s of all) console.log('plain', s, 'address', encodeURIComponent(s), '
     a.tap('start')
     r.until('it runs again', lambda: web(port))
     web(port, '/crash')
-    a.see('Ended by itself')
+    a.see('ended by itself')
     a.tap('log-activity')
-    a.see('Ended by itself with code 3')
+    a.see('ended by itself with code 3')
     a.picture('activity')
     log = (r.data / 'events.jsonl').read_text()
     r.check('what UanOps writes down about it has none', not told(log) and not told(json.dumps(json.loads('[' + ','.join(log.splitlines()) + ']'), ensure_ascii=False)), told(log))
@@ -2341,6 +2567,6 @@ def search(r):
     a.picture('package')
 
 
-ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'in-place': in_place, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'backup': backup, 'archive': archive, 'live-site': live_site, 'secrets': secrets, 'held': held, 'held-override': held_override, 'alarms': alarms, 'needed': needed, 'new-tool': new_tool, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
+ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'in-place': in_place, 'bare': bare, 'run': run, 'crash': crash, 'fresh-clone': fresh_clone, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'backup': backup, 'copies': copies, 'archive': archive, 'live-site': live_site, 'secrets': secrets, 'held': held, 'held-override': held_override, 'held-inside': held_inside, 'comes-along': comes_along, 'alarms': alarms, 'needed': needed, 'new-tool': new_tool, 'early': early, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
 # Only with --windows.
 WINDOWS = {'wsl': wsl}

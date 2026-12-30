@@ -91,11 +91,18 @@ pub struct Advisory {
     /// The project's own files that import the package, when a tool looked. A guess from their text.
     #[serde(default)]
     pub used: Option<Vec<String>>,
+    /// Published as a CVE, but not in the OSV database yet. The package manager's audit does not know it either.
+    #[serde(default)]
+    pub early: bool,
 }
 impl Advisory {
     /// `GHSA-…`, or what osv.dev calls it.
     pub fn id(&self) -> Option<&str> {
         self.url.as_deref().and_then(|u| u.rsplit('/').next().filter(|i| i.starts_with("GHSA-") || u.starts_with("https://osv.dev/vulnerability/")))
+    }
+    /// What to call it: its advisory, or else its CVE.
+    pub fn number(&self) -> Option<&str> {
+        self.id().or(self.cves.first().map(String::as_str))
     }
     pub fn same(&self, b: &Advisory) -> bool {
         self.id().is_some() && self.id() == b.id() || self.cves.iter().any(|c| b.cves.contains(c))
@@ -110,6 +117,7 @@ impl Advisory {
             }
         }
         self.likely = self.likely.max(b.likely);
+        self.early &= b.early;
         self.used = self.used.take().or(b.used.clone());
     }
 }
@@ -158,6 +166,9 @@ pub struct Scan {
     pub deps: Vec<Dep>,
     /// Parts that could not be checked. What is listed above is then incomplete.
     pub problems: Vec<String>,
+    /// None of its packages is installed.
+    #[serde(default)]
+    pub bare: bool,
     /// Why its lint script cannot run.
     #[serde(default)]
     pub no_lint: Option<crate::lint::NoLint>,
@@ -913,7 +924,7 @@ pub fn scan(host: &dyn Host, p: &Project, off: &BTreeSet<String>, cancel: &Cance
     let mut told = BTreeSet::new();
     problems.retain(|p| told.insert(p.clone()));
     let expires_ms = now + if problems.is_empty() { HOUR + spread } else { SOON };
-    Ok(Scan { path: p.path.clone(), manager: manager.into(), scanned_ms: now, expires_ms, fingerprint, outdated, findings, overrides, hygiene, tools, stale, deps: deps_all, problems, no_lint, base, server: server(&p.rules), looked: BTreeMap::new(), late: Vec::new(), patience: String::new(), records })
+    Ok(Scan { path: p.path.clone(), manager: manager.into(), scanned_ms: now, expires_ms, fingerprint, outdated, findings, overrides, hygiene, tools, stale, deps: deps_all, problems, bare: stale::bare(host, &p.path), no_lint, base, server: server(&p.rules), looked: BTreeMap::new(), late: Vec::new(), patience: String::new(), records })
 }
 
 /// Finds out which updates are too new to install yet.
@@ -987,7 +998,8 @@ pub fn scan_saved(host: &dyn Host, store: &dyn Store, p: &Project, force: bool, 
         && look(host, &p.path)?.0 == s.fingerprint
     {
         // An install by hand changes none of the files the fingerprint is of, nor does installing a tool.
-        let old = (s.stale.clone(), s.tools.clone());
+        let old = (s.stale.clone(), s.bare, s.tools.clone());
+        s.bare = stale::bare(host, &p.path);
         if let Ok(now) = stale::stale(host, &p.path, &s.manager) {
             s.stale = now;
         }
@@ -997,7 +1009,7 @@ pub fn scan_saved(host: &dyn Host, store: &dyn Store, p: &Project, force: bool, 
         if asks {
             wait_for(host, p, &mut s, cancel)?;
         }
-        if asks || old != (s.stale.clone(), s.tools.clone()) {
+        if asks || old != (s.stale.clone(), s.bare, s.tools.clone()) {
             store.save_scan(&p.id, &s)?;
         }
         return Ok(s);
@@ -1492,7 +1504,7 @@ mod tests {
         let v = json!({ "vulnerabilities": { "next": { "severity": "critical", "isDirect": true, "nodes": [], "range": "*", "fixAvailable": false, "via": [
             { "title": "RCE", "severity": "critical", "url": "https://github.com/advisories/GHSA-1", "range": "<2" },
             { "title": "Slow", "severity": "low", "url": "https://github.com/advisories/GHSA-2", "range": "<2" }] } } });
-        let scan = |findings| Scan { late: vec![], patience: String::new(), base: None, server: String::new(), no_lint: None, records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: String::new(), overrides: vec![], hygiene: vec![], tools: BTreeMap::new(), looked: BTreeMap::new(), stale: vec![], deps: vec![], problems: vec![], findings, outdated: vec![] };
+        let scan = |findings| Scan { late: vec![], patience: String::new(), base: None, server: String::new(), bare: false, no_lint: None, records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: String::new(), overrides: vec![], hygiene: vec![], tools: BTreeMap::new(), looked: BTreeMap::new(), stale: vec![], deps: vec![], problems: vec![], findings, outdated: vec![] };
         let (a, mut b) = (scan(parse_vulnerabilities(&v, &|_| None)), scan(parse_vulnerabilities(&v, &|_| None)));
         b.findings[0].advisories.remove(0);
         b.findings[0].advisories[0].title = "Slow (package.json still allows it: ^1)".into();
@@ -1508,7 +1520,7 @@ mod tests {
         let find = |package: &str, severity, fix| Finding { package: package.into(), severity, advisories: vec![Advisory { title: "T".into(), severity, ..Default::default() }], current: Some("1.0.0".into()), fix, breaking: false, direct: true, via: vec![], holders: vec![] };
         let old = |name: &str, latest: &str| Outdated { name: name.into(), current: Some("1.0.0".into()), latest: latest.into(), size: size("1.0.0", latest), dev: false };
         let to = |v: &str| Fix::Update { to: Some(v.into()) };
-        let scan = Scan { late: vec![], patience: String::new(), base: None, server: String::new(), no_lint: None, records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: String::new(), overrides: vec![], hygiene: vec![], tools: BTreeMap::new(), looked: BTreeMap::new(), stale: vec![], deps: vec![], problems: vec![],
+        let scan = Scan { late: vec![], patience: String::new(), base: None, server: String::new(), bare: false, no_lint: None, records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: String::new(), overrides: vec![], hygiene: vec![], tools: BTreeMap::new(), looked: BTreeMap::new(), stale: vec![], deps: vec![], problems: vec![],
             findings: vec![find("a", Severity::High, to("1.0.5")), find("a", Severity::Critical, to("1.0.3")), find("stuck", Severity::Low, Fix::None)],
             outdated: vec![old("a", "1.2.0"), old("stuck", "1.1.0"), old("held", "2.0.0")] };
         let u = updates(&project("p"), &scan);
@@ -1579,7 +1591,7 @@ mod tests {
     fn who_uses_what() {
         let lock = r#"{"packages":{"":{"name":"me"},"node_modules/react":{"version":"19.2.0"},"node_modules/old/node_modules/react":{"version":"18.3.1"},"node_modules/old":{"version":"1.0.0"}}}"#;
         let ask = |dir: &str, name: &str, range: &str, got: Option<&str>| Ask { dir: dir.into(), name: name.into(), range: range.into(), catalog: None, dev: name == "tool", optional: false, got: got.map(String::from) };
-        let scan = |deps, findings| Scan { late: vec![], patience: String::new(), base: None, server: String::new(), no_lint: None, records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: String::new(), overrides: vec![], hygiene: vec![], tools: BTreeMap::new(), looked: BTreeMap::new(), stale: vec![], deps, problems: vec![], findings, outdated: vec![] };
+        let scan = |deps, findings| Scan { late: vec![], patience: String::new(), base: None, server: String::new(), bare: false, no_lint: None, records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: String::new(), overrides: vec![], hygiene: vec![], tools: BTreeMap::new(), looked: BTreeMap::new(), stale: vec![], deps, problems: vec![], findings, outdated: vec![] };
         let bad = Finding { package: "react".into(), severity: Severity::High, advisories: vec![], current: Some("18.3.1".into()), fix: Fix::None, breaking: false, direct: false, via: vec![], holders: vec![] };
         let a = scan(dependencies(lock, "npm", &[ask("", "react", "^19.0.0", Some("19.2.0")), ask("", "tool", "1", None)], false).unwrap(), vec![bad]);
         let b = scan(dependencies("", "", &[ask("", "react", "^17.0.0", None)], false).unwrap(), vec![]);
@@ -1603,8 +1615,8 @@ mod tests {
         let tmp = crate::store::TempDir::new();
         let d = crate::store::JsonStore::new(&tmp.0);
         let find = |url: &str| Finding { package: "next".into(), severity: Severity::Critical, current: None, fix: Fix::None, breaking: false, direct: true, via: vec![], holders: vec![],
-            advisories: vec![Advisory { title: "next: Bad thing".into(), severity: Severity::Critical, url: Some(url.into()), cves: vec![], seen_by: vec![], used: None, likely: None }] };
-        let scan = |findings, tool| Scan { late: vec![], patience: String::new(), base: None, server: String::new(), no_lint: None, looked: BTreeMap::new(), records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: "f".into(), overrides: vec![], hygiene: vec![], tools: [("cve-lite".to_string(), tool)].into(), stale: vec![], deps: vec![], problems: vec![], findings, outdated: vec![] };
+            advisories: vec![Advisory { title: "next: Bad thing".into(), severity: Severity::Critical, url: Some(url.into()), cves: vec![], seen_by: vec![], used: None, early: false, likely: None }] };
+        let scan = |findings, tool| Scan { late: vec![], patience: String::new(), base: None, server: String::new(), bare: false, no_lint: None, looked: BTreeMap::new(), records: vec![], path: "/x".into(), manager: "npm".into(), scanned_ms: 0, expires_ms: 0, fingerprint: "f".into(), overrides: vec![], hygiene: vec![], tools: [("cve-lite".to_string(), tool)].into(), stale: vec![], deps: vec![], problems: vec![], findings, outdated: vec![] };
         let old = scan(vec![find("u1")], Fared::Ran);
         note_news(&d, "a", &old, &old);
         note_news(&d, "a", &scan(vec![], Fared::NotInstalled), &old);

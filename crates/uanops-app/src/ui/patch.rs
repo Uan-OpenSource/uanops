@@ -136,6 +136,11 @@ pub(super) fn tick(s: &State, x: &App, u: &Update, p: &Pal) -> El {
         }))
 }
 
+/// The ticked updates.
+pub(crate) fn chosen(s: &State, x: &App) -> Vec<Update> {
+    mine(s, &x.id).filter(|u| ticked(s, u)).cloned().collect()
+}
+
 /// How many ticked packages can be updated now.
 pub(super) fn ready(s: &State, x: &App) -> usize {
     if x.on || lacks(s, x).is_some() || s.busy.contains_key(&x.id) || !settled(s, x) { 0 } else { mine(s, &x.id).filter(|u| ticked(s, u)).count() }
@@ -215,8 +220,10 @@ pub(super) fn bar(s: &State, x: &App, p: &Pal) -> Option<El> {
     let only = other.then(|| link("only-fixes".into(), "Security fixes only", p).on_press(move |s: &mut State| drop(s.patching.ticks.remove(&id))));
     let i = s.sel;
     let go = (ready(s, x) > 0).then(|| primary("update", &format!("Update {}", count(n, "package", "packages"))).on_press(move |s: &mut State| update(s, i)));
-    Some(row().min_h(52.0).px(14.0).py(8.0).gap(12.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(body(text, p.muted).grow(1.0).shrink().wrap()).children(only)
-        .child(link("choose-checks".into(), "Choose checks", p).on_press(|s: &mut State| s.tab = super::project::SETTINGS)).children(go))
+    // The text has a line of its own: beside the buttons it would be squeezed in a small window.
+    let buttons = row().gap(12.0).items_center().children(super::along::button(s, x, p)).child(row().w(0.0).grow(1.0)).children(only)
+        .child(link("choose-checks".into(), "Choose checks", p).on_press(|s: &mut State| s.tab = super::project::SETTINGS)).children(go);
+    Some(col().px(14.0).py(9.0).gap(8.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(row().child(body(text, p.muted).w(0.0).grow(1.0).shrink().wrap())).child(buttons))
 }
 
 /// An update that is being made: each step with its time and result, and what the running command prints.
@@ -262,6 +269,11 @@ fn progress(s: &State, x: &App, now: &str, p: &Pal) -> El {
 pub(super) fn some(key: &str, rows: f32, list: El) -> El {
     col().key(key.to_string()).max_h(34.0 * rows).min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false }).child(list)
 }
+/// A line that is as high as its words need, with what a person has to know below what was done.
+fn in_full(name: El, what: El, more: Option<El>, p: &Pal) -> El {
+    row().min_h(34.0).px(14.0).py(7.0).gap(12.0).items_start().border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+        .child(name.truncate()).child(col().w(0.0).grow(1.0).shrink().gap(2.0).child(what.wrap()).children(more.map(|m| m.wrap())))
+}
 
 /// Above the table: an update that is running, failed, or waits to be committed.
 pub(super) fn outcome(s: &State, x: &App, p: &Pal) -> Option<El> {
@@ -299,10 +311,14 @@ pub(super) fn outcome(s: &State, x: &App, p: &Pal) -> Option<El> {
         let step = c.mended.as_deref().map(crate::live::capital).unwrap_or_else(|| c.from.as_ref().map_or(to.to_string(), |f| format!("{f} to {to}")));
         let instead = done.skipped.iter().find(|k| k.took.is_some() && k.package == c.package);
         let note = match instead { Some(k) => k.what(), None if c.forced => "Override".into(), None if c.severity.is_some() => "Security".into(), None => String::new() };
-        left = left.child(line(p).child(t(c.package.clone(), STRONG, p.text).w(named).truncate()).child(body(step, p.text).grow(1.0).shrink().truncate()).child(body(note, if instead.is_some() { p.warn } else { p.muted })));
+        left = left.child(if c.mended.is_some() || instead.is_some() {
+            in_full(t(c.package.clone(), STRONG, p.text).w(named), body(step, p.text), (!note.is_empty()).then(|| body(note, if instead.is_some() { p.warn } else { p.muted })), p)
+        } else {
+            line(p).child(t(c.package.clone(), STRONG, p.text).w(named).truncate()).child(body(step, p.text).grow(1.0).shrink().truncate()).child(body(note, p.muted))
+        });
     }
     for k in done.skipped.iter().filter(|k| k.took.is_none()) {
-        left = left.child(line(p).child(t(k.package.clone(), STRONG, p.muted).w(named).truncate()).child(body(format!("Left out: {}", k.what()), p.muted).grow(1.0).shrink().truncate()).child(body(k.when(), p.warn)));
+        left = left.child(in_full(t(k.package.clone(), STRONG, p.muted).w(named), body(format!("Left out: {}", k.what()), p.muted), Some(body(k.when(), p.warn)), p));
     }
     let mut right_side = col();
     let lint = done.linted.as_ref().map(|l| super::lint::word(l, p));
@@ -404,15 +420,20 @@ pub(super) fn reinstall_link(s: &State, i: usize, p: &Pal) -> El {
 /// Installed packages that are not what the lockfile says.
 fn behind(s: &State, x: &App, p: &Pal) -> Option<El> {
     let all = stale_in(s, x);
+    let scan = s.scans.get(&x.id).and_then(|r| r.as_ref().ok());
+    let bare = scan.is_some_and(|c| c.bare);
     if all.is_empty() {
-        return None;
+        // Without a lockfile there is nothing to install it by.
+        let manager = scan.filter(|_| bare).map(|c| c.manager.as_str())?;
+        return Some(panel("Packages are not installed", "", p).child(row().px(14.0).pb(14.0).child(body(format!("The project has no lockfile that says which versions it needs. Run `{manager} install` in its folder once, then scan again."), p.text).w(0.0).grow(1.0).shrink().wrap())));
     }
     let named: Vec<String> = all.iter().filter_map(|c| Some(format!("{} {} (lockfile {})", c.package, c.installed.as_ref()?, c.locked.as_ref()?))).take(3).collect();
-    let why = if named.is_empty() { "Not everything the lockfile names is installed, or an install was cut short. The project may not run until you reinstall.".to_string() }
+    let why = if bare { "None of them is on this computer yet, as after a fresh clone. UanOps installs exactly what the lockfile says, then runs the checks.".to_string() }
+        else if named.is_empty() { "Not everything the lockfile names is installed, or an install was cut short. The project may not run until you reinstall.".to_string() }
         else { format!("Someone else installing this project gets other versions than you run. For example {}. Audits read the lockfile, so they do not see problems in these.", named.join(", ")) };
     let i = s.sel;
-    let end = if x.on { body("Stop the project first", p.muted) } else if s.busy.contains_key(&x.id) { body("Working on it", p.muted) } else { secondary("reinstall", "Reinstall", p).on_press(move |s: &mut State| reinstall(s, i)) };
-    Some(panel("Installed packages differ from the lockfile", &summary(all), p).child(row().px(14.0).pb(14.0).gap(16.0).items_center().child(body(why, p.text).w(0.0).grow(1.0).shrink().wrap()).child(end)))
+    let end = if x.on { body("Stop the project first", p.muted) } else if s.busy.contains_key(&x.id) { body("Working on it", p.muted) } else { secondary("reinstall", if bare { "Install packages" } else { "Reinstall" }, p).on_press(move |s: &mut State| reinstall(s, i)) };
+    Some(panel(if bare { "Packages are not installed" } else { "Installed packages differ from the lockfile" }, &summary(all), p).child(row().px(14.0).pb(14.0).gap(16.0).items_center().child(body(why, p.text).w(0.0).grow(1.0).shrink().wrap()).child(end)))
 }
 
 fn reinstalled(r: &Reinstalled, id: String, p: &Pal) -> El {

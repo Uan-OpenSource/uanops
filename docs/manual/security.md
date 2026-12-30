@@ -37,6 +37,7 @@ Press **Check security** on the dashboard or on the **Security** screen. To chec
 - **Critical** and **High**: fix these first.
 - **Moderate** and **Low**: fix them with your next updates.
 - **Fixed in** is the version to go to. "New major" means it may need changes in your code. "Held back" means another package does not accept it yet.
+- **New** marks one that is published as a CVE, but not in the OSV database yet. CVE Lite finds these early. The audit of your package manager does not know them, and often there is no fixed version yet. This needs CVE Lite 1.51 or newer: **Settings** shows which one you have.
 
 On a project's **Security** tab, press a vulnerability to see where it comes in, how to fix it, which tools found it and how likely an attack is. **Go to its update** opens the place where you install the fix.
 
@@ -51,7 +52,9 @@ This takes only fixes that need no decision. New major versions, packages that a
 
 ## Overrides
 
-An override in `package.json` forces a version of a package that others bring in. CVE Lite checks them by rule, with numbers such as OA008. Press a rule to read what it found.
+An override in `package.json` forces a version of a package that others bring in. CVE Lite checks them by rule, with numbers such as OA008. You find them on the project's **Security** tab, below the vulnerabilities. Press a rule to read what it found.
+
+**Copy** takes over what one rule found, and **Copy all** everything about the overrides, for a colleague or a coding agent. It names the project and its folder, the override as it is now, what is wrong and the fix.
 
 Most of these have a button. Press **Fix** below the list, or open a rule and press **Fix this one**. UanOps shows what will change first:
 
@@ -80,7 +83,7 @@ UanOps also leaves out all that are not for security together, because one can d
 
 To remove some, tick them and press **Remove**. Nothing is ticked for you: an override can also be there because a newer version does not work. UanOps then installs, runs your checks before and after, and scans again. If a vulnerability comes back, everything is put back. Otherwise you try it, then commit or undo.
 
-This works with npm and pnpm, not yet with Yarn and Bun, and goes by npm's list of known vulnerabilities. The answers are gone when you close UanOps or when the lockfile changes. In a terminal it is `uanops patches needed <id>`.
+This works with npm and pnpm, not yet with Yarn and Bun, and goes by npm's list of known vulnerabilities. That list does not have those marked **New** yet, so look at them yourself before you remove an override. The answers are gone when you close UanOps or when the lockfile changes. In a terminal it is `uanops patches needed <id>`.
 
 ## False alarms
 

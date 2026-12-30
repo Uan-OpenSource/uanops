@@ -21,7 +21,7 @@ These are only needed for some things:
 
 1. Download the installer, whose name ends in `windows-x64-setup.exe`, and compare its checksum as described below.
 2. Open it. Windows may say it protected your PC, because the program is not signed yet. If the checksum was right, choose **More info**, then **Run anyway**.
-3. Follow the steps. UanOps is installed for you only, and is then in the Start menu. If Node.js or Git is missing, the installer says so and opens their websites for you.
+3. Follow the steps. UanOps is installed for you only, and is then in the Start menu. If Windows has no Node.js or Git, the installer says so and opens their websites for you. Projects in WSL use what is installed inside WSL, so for those you can go on.
 
 Without the installer: download the file that ends in `windows-x64.zip`, unpack it into a folder of your own, such as `C:\Tools\UanOps`, and open `uanops.exe`. To keep it at hand, right-click its icon in the taskbar and pin it.
 
@@ -126,11 +126,13 @@ Your projects and settings stay. The helper in WSL is replaced by itself. **Chec
 2. In **Settings**, turn off **Also while UanOps is closed**, if it is on. The uninstaller does this for you.
 3. If you connected Claude Code, run `claude mcp remove --scope user uanops`.
 4. Close UanOps. If you used the installer, remove **UanOps CE** in Windows under **Settings > Apps > Installed apps**. If you used a package, run `sudo apt remove uanops` or `sudo dnf remove uanops`. On a Mac, move UanOps from **Applications** to the Trash. Otherwise delete the program. If another program holds on to `uanops.exe`, the uninstaller for Windows says so and leaves UanOps in the list of apps, so you can remove it later.
-5. The uninstaller for Windows asks whether to delete your list, settings and logs too. By hand, that is this data folder:
+5. The uninstaller for Windows asks whether to remove your list, settings and logs too, and moves them to the Recycle Bin. Every copy of UanOps on the computer uses the same ones, so choose **No** if you go on using another copy. By hand, that is this data folder:
 
 - Windows: `%APPDATA%\UanOps`
 - Linux, and inside WSL: `~/.local/share/uanops`
 - Mac: `~/Library/Application Support/UanOps`
+
+The copies of your list and settings are in a folder beside it, whose name ends in `-backups`. Delete that too if you want nothing to stay.
 
 Your projects stay as they are.
 

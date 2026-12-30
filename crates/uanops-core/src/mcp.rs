@@ -408,7 +408,7 @@ fn list_vulnerabilities(d: &Desk, args: &Args, _: &Cancel) -> Told {
         if ways.is_empty() { ways.push(told(f)) }
         let breaking = newest.unwrap_or(&f).breaking;
         let held = packages::updates(p, s).iter().find(|u| u.package == f.package).and_then(|u| u.held_why());
-        let advisories: Vec<Value> = same.iter().flat_map(|f| &f.advisories).map(|a| tidy(json!({ "id": a.id(), "title": a.title, "severity": a.severity.word(), "cves": a.cves, "url": a.url, "found_by": a.seen_by }))).collect();
+        let advisories: Vec<Value> = same.iter().flat_map(|f| &f.advisories).map(|a| tidy(json!({ "id": a.id(), "title": a.title, "severity": a.severity.word(), "cves": a.cves, "url": a.url, "found_by": a.seen_by, "note": a.early.then_some("Published as a CVE, not in the OSV database yet") }))).collect();
         tidy(json!({ "project": p.id, "package": f.package, "installed": f.current, "severity": severity.word(), "asked_for_directly": same.iter().any(|f| f.direct), "comes_in_through": f.via, "fix": ways.join(". Or: "), "fix_is_new_major": breaking, "held_back": held, "advisories": advisories }))
     }).collect();
     let mut out = json!({ "total": total, "vulnerable_packages": rows });

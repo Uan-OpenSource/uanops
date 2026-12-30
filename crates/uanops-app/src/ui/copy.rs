@@ -5,7 +5,8 @@ use rune::Tx;
 use uanops_core::registry::HostId;
 use uanops_core::browser::Said;
 use uanops_core::lint::{Level, Linted, Rule};
-use uanops_core::packages::{Finding, Problem};
+use uanops_core::packages::{Finding, Problem, Scan};
+use uanops_core::tools::Hygiene;
 use uanops_core::patch::{Check, Patch};
 use uanops_core::veil::Veil;
 
@@ -115,6 +116,27 @@ pub(super) fn browser(x: &App, all: &[Said]) -> String {
     out
 }
 
+/// What is said about the overrides of a project, and `tried`, which of them are still needed.
+pub(super) fn overrides(x: &App, scan: Option<&Scan>, all: &[&Hygiene], tried: &str) -> String {
+    let mut out = format!("About the overrides of this project.\n\n{}", place(x));
+    for h in all {
+        out += &format!("\n{}: {} ({})\nPackage: {}\n", super::live::capital(h.severity.word()), h.message, h.rule, h.package);
+        if let Some(e) = &h.evidence {
+            out += &format!("Override: {} is forced to {}\nIn the lockfile: {}\n", e.key, e.to, if e.copies.is_empty() { "none".into() } else { e.copies.join(", ") });
+        } else {
+            scan.iter().flat_map(|c| &c.overrides).filter(|o| o.package == h.package).for_each(|o| out += &format!("Override: {} is forced to {}\n", o.package, o.version));
+        }
+        if !h.details.is_empty() {
+            out += &format!("{}\n", h.details);
+        }
+        out.extend(h.mend.iter().map(|m| format!("Fix: {m}\n")));
+        out.extend(h.url.iter().map(|u| format!("{u}\n")));
+    }
+    if !tried.is_empty() {
+        out += &format!("\nStill needed for security, tried by leaving each out on a copy:\n{tried}");
+    }
+    out
+}
 /// A vulnerable package of one project. `how` is what UanOps says about fixing it.
 pub(super) fn finding(x: &App, f: &Finding, how: &str) -> String {
     let mut out = format!("Vulnerable package: {} {}\n\n{}", f.package, f.current.as_deref().unwrap_or(""), place(x));
@@ -128,6 +150,9 @@ pub(super) fn finding(x: &App, f: &Finding, how: &str) -> String {
         if !a.cves.is_empty() {
             out += &format!("{}\n", a.cves.join(", "));
         }
+        if a.early {
+            out += "New: published as a CVE, but not in the OSV database yet. Other tools may not know it.\n";
+        }
         out.extend(a.url.iter().map(|u| format!("{u}\n")));
     }
     out
@@ -138,6 +163,9 @@ pub(super) fn problem(x: &Problem, projects: &[(String, String)]) -> String {
     let mut out = format!("{}: {}\nPackage: {}\n", super::live::capital(a.severity.word()), x.title(), x.package);
     if !a.cves.is_empty() {
         out += &format!("Known as: {}\n", a.cves.join(", "));
+    }
+    if a.early {
+        out += "New: published as a CVE, but not in the OSV database yet. Other tools may not know it.\n";
     }
     out.extend(a.url.iter().map(|u| format!("{u}\n")));
     out += "\nAffected projects:\n";
@@ -160,6 +188,16 @@ mod tests {
         let known = safe(&s, "a", text);
         assert!(!known.contains("pw12345") && !known.contains("Look this over"), "{known}");
         assert!(safe(&s, "b", text).contains("Look this over"), "the values of one project say nothing about another");
+    }
+
+    #[test]
+    fn an_override_is_copied_with_what_it_is_now_and_the_fix() {
+        let x = App { name: "Tidepool".into(), path: "/home/me/tidepool".into(), ..App::default() };
+        let h = Hygiene { rule: "OA011".into(), severity: uanops_core::packages::Severity::Moderate, package: "kelp".into(), message: "Lets in a new major version".into(), details: "Lower it.".into(),
+            url: Some("https://example.com/OA011".into()), mend: Some("limited to >=1.0.0 <2".into()), reinstall: false, evidence: Some(uanops_core::alarms::Evidence { key: "kelp".into(), to: ">=1.0.0".into(), copies: vec!["2.0.0".into()], ..Default::default() }) };
+        assert_eq!(overrides(&x, None, &[&h], "- kelp, forced to >=1.0.0: still needed. Why.\n"), "About the overrides of this project.\n\nProject: Tidepool\nFolder: /home/me/tidepool\n\n\
+            Moderate: Lets in a new major version (OA011)\nPackage: kelp\nOverride: kelp is forced to >=1.0.0\nIn the lockfile: 2.0.0\nLower it.\nFix: limited to >=1.0.0 <2\nhttps://example.com/OA011\n\n\
+            Still needed for security, tried by leaving each out on a copy:\n- kelp, forced to >=1.0.0: still needed. Why.\n");
     }
 
     #[test]
