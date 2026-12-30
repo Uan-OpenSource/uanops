@@ -19,12 +19,13 @@ UanOps CE is the free Community Edition of UanOps. It starts and stops your dev 
 
 - **Run:** start, stop and restart projects, with their output, crashes and errors from the browser in one place.
 - **Update:** one project or many. Types, tests, build and the site's own pages are checked before and after. Undo restores the files as they were. UanOps asks before an install script that is new to a project runs on your computer. If you prefer, it does what your package manager would, or never runs one.
-- **Security:** known vulnerabilities in all your projects, what fixes them, and what holds a fix back. [CVE Lite](https://github.com/OWASP/cve-lite-cli) and [Safe Chain](https://github.com/AikidoSec/safe-chain) can be added, and [Gitleaks](https://github.com/gitleaks/gitleaks) can look for passwords and keys before a push.
+- **Security:** known vulnerabilities in all your projects, what fixes them, and what holds a fix back. [CVE Lite](https://github.com/OWASP/cve-lite-cli) and [Safe Chain](https://github.com/AikidoSec/safe-chain) can be added, and [Gitleaks](https://github.com/gitleaks/gitleaks) can look for passwords and keys before a push. With Safe Chain on, you see which updates are still too new to install, and for how long.
+- **Overrides:** find out which ones still keep a known vulnerability out, and remove those that do not, with npm and pnpm.
 - **Search:** find a package or a CVE number across all your projects, and see which are affected and what fixes it.
 - **History:** what was updated in each project, from which version to which, how the checks went, and what was undone.
 - **Git and Vercel:** choose files, commit, push, and open pull requests. If you turn it on, link a project to Vercel and deploy it from here.
 - **Housekeeping:** see what takes up space and remove what can be made again.
-- **Backup:** save a whole project in one file, also what is not committed or pushed, and restore it.
+- **Backup and archive:** save a whole project in one file, also what is not committed or pushed, and restore it. Archive a finished one: its folder is deleted once every file was compared with the archive. If its site stays online, UanOps keeps looking for known vulnerabilities in its packages.
 - **Command line and assistants:** most of it also works as a command, and an assistant such as Claude Code can look at your projects.
 
 ## What it looks like
@@ -83,6 +84,12 @@ We cannot take code from others yet, because the terms for that are not settled.
 Uan Software is also on [YouTube](https://www.youtube.com/@UanSoftware).
 
 To build it yourself, see [docs/building.md](docs/building.md).
+
+## Why you see few commits and no pull requests
+
+UanOps is made in a private repository. Each release comes here as one commit, so the work in between does not show. The [changelog](CHANGELOG.md) says what changed, and the source code of every release is complete.
+
+**Version numbers skip.** Every build gets a number of its own, also those that only we test. When a test finds a problem, the fix gets the next number. So 0.1.39 can follow 0.1.35 and you have not missed anything: each release has everything from the numbers before it.
 
 ## Support UanOps
 
