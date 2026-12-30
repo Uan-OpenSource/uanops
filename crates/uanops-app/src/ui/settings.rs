@@ -174,16 +174,34 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
     };
     let install = |tool: &'static uanops_core::tools::About| match s.busy.get(tool.id) {
         Some(doing) => Some(body(*doing, p.muted)),
-        None if let Some(to) = s.plugins.known.get(tool.id).and_then(|x| x.to.as_ref()) =>
-            Some(secondary(&format!("update-{}", tool.id), &format!("Update to {to}"), p).on_press(move |s: &mut State| update_plugin(s, tool))),
+        None if let Some(x) = s.plugins.known.get(tool.id).filter(|x| x.to.is_some() || x.soon.is_some()) => {
+            let to = x.to.clone().map(|to| secondary(&format!("update-{}", tool.id), &format!("Update to {to}"), p).on_press(move |s: &mut State| update_plugin(s, tool, to.clone())));
+            // As wide in both states, so that the second press lands on it too.
+            let soon = x.soon.as_ref().map(|x| {
+                let (key, v) = (format!("early-{}", tool.id), x.version.clone());
+                let armed = s.open.sure.as_ref() == Some(&key);
+                steady(&key.clone(), &if armed { "Really install?".to_string() } else { format!("Install {v} now") }, 156.0, true, p, move |s: &mut State| {
+                    if s.open.sure.take().as_ref() == Some(&key) { update_plugin(s, tool, v.clone()) } else { s.open.sure = Some(key.clone()) }
+                })
+            });
+            Some(col().gap(6.0).items_end().children(to).children(soon))
+        }
         None if lacks(tool.id) && s.scanning.is_none() =>
             Some(link(format!("install-{}", tool.id), "Install", p).on_press(move |s: &mut State| install_tool(s, tool))),
         None => None,
     };
-    let has = |id: &str| s.plugins.known.get(id).map_or(String::new(), |x| format!(" You have version {}.", x.now));
+    let has = |id: &str| s.plugins.known.get(id).map_or(String::new(), |x| {
+        let soon = x.soon.as_ref().map(|n| if s.open.sure.as_ref() == Some(&format!("early-{id}")) {
+            format!(" {} came out {}. Bad versions are usually found within two days.", n.version, super::live::ago(n.out_ms))
+        } else { format!(" {} is out, offered from {}.", n.version, super::dash::date(s, n.from_ms())) });
+        format!(" You have version {}.{}", x.now, soon.unwrap_or_default())
+    });
+    let soon = s.plugins.known.values().filter(|x| x.soon.is_some()).count();
     let newer = s.plugins.known.values().filter(|x| x.to.is_some()).count();
     let says = if s.plugins.checking { "Checking for newer versions.".into() } else if newer > 0 { format!("{} to update.", count(newer, "tool", "tools")) }
-        else if s.plugins.known.is_empty() { "UanOps has not installed any of them yet.".into() } else if s.plugins.checked { "They are up to date.".into() } else { "Not checked yet.".to_string() };
+        else if s.plugins.known.is_empty() { "UanOps has not installed any of them yet.".into() } else if soon > 0 { format!("{} with a version that is not two days old yet.", count(soon, "tool", "tools")) } else if s.plugins.checked { "They are up to date.".into() } else { "Not checked yet.".to_string() };
+    // Its text gets longer when the button asks once more, which would move a button in the middle.
+    let pinned = |id: &str, e: El| if s.plugins.known.get(id).is_some_and(|x| x.soon.is_some()) { e.items_start() } else { e };
     let mut tools = panel("Security tools", "", p)
         .child(item("Updates for these tools", &format!("{says} An update is installed only when you press it."),
             if s.plugins.checking { spinner(p) } else { secondary("check-plugins", "Check for updates", p).on_press(|s: &mut State| check_plugins(s, true)) }, p))
@@ -192,13 +210,20 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         let on = !now.off.contains(tool.id);
         let note = if on { format!("{}. {}.{}", tool.does, if now.rules.offline { "Goes by the database on this computer and sends no package names" } else if now.rules.osv.is_empty() { tool.network } else { "Sends package names to your own server and npm" }, has(tool.id)) } else { "Off: what only it finds is missing from Security, including the rules about overrides.".into() };
         let end = row().gap(14.0).items_center().children(install(tool).filter(|_| on)).child(switch(tool.id, tool.name, on, Change::Tool(tool.id.into(), !on), p));
-        tools = tools.child(item(tool.name, &note, end, p));
+        tools = tools.child(pinned(tool.id, item(tool.name, &note, end, p)));
     }
     for tool in GATES.iter().map(|x| x.about()) {
         let through = s.apps.iter().filter(|x| x.project.as_ref().is_some_and(|q| q.gates.contains(tool.id))).count();
-        let all = (through < s.apps.len()).then(|| link(format!("all-{}", tool.id), "Turn on for all", p).on_press(move |s: &mut State| gate_all(s, tool.id)));
+        let none = format!("none-{}", tool.id);
+        let armed = through > 0 && s.open.sure.as_ref() == Some(&none);
+        let all = col().gap(6.0).child(steady(&format!("all-{}", tool.id), "Turn on for all", 126.0, through < s.apps.len(), p, move |s: &mut State| gate_all(s, tool.id, true)))
+            .child(steady(&none.clone(), if armed { "Really turn off?" } else { "Turn off for all" }, 126.0, through > 0, p, move |s: &mut State| {
+                if s.open.sure.take().as_ref() == Some(&none) { gate_all(s, tool.id, false) } else { s.open.sure = Some(none.clone()) }
+            }));
         let state = if through == s.apps.len() { "On for all of them".to_string() } else { format!("On for {through} of {}", count(s.apps.len(), "project", "projects")) };
-        tools = tools.child(item(tool.name, &format!("Checks what UanOps installs for malware. {state}. To turn it off for one, use that project's own Settings.{}", has(tool.id)), row().gap(14.0).items_center().children(install(tool)).children(all), p));
+        let note = if armed { format!("This turns it off in {}. What UanOps installs there is then no longer checked for malware.", count(through, "project", "projects")) }
+            else { format!("Checks what UanOps installs for malware. {state}. To turn it off for one, use that project's own Settings.{}", has(tool.id)) };
+        tools = tools.child(pinned(tool.id, item(tool.name, &note, row().gap(14.0).items_center().children(install(tool)).child(all), p)));
         let on = now.new_gates.contains(tool.id);
         tools = tools.child(item(&format!("{} for new projects", tool.name), "Turns it on for the projects you add from now on. Until Safe Chain itself is installed, nothing can be installed in them.",
             switch(&format!("new-{}", tool.id), &format!("{} for new projects", tool.name), on, Change::NewGate(tool.id.into(), !on), p), p));
@@ -210,7 +235,7 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         .child(tip(switch(leaks.id, "Look for secrets with Gitleaks", now.gitleaks, Change::Leaks(!now.gitleaks), p), leaks.id));
     let note = if now.gitleaks { format!("Looks for passwords and keys in your commits before every push from UanOps, and holds the push back if it finds one. It sends nothing.{}", has(leaks.id)) }
         else { "Off. Turn it on to look for passwords and keys in your commits before every push from UanOps. That downloads it from GitHub.".into() };
-    tools = tools.child(item(leaks.name, &note, end, p));
+    tools = tools.child(pinned(leaks.id, item(leaks.name, &note, end, p)));
     let options = options(s, p);
     let hook = &now.webhook;
     let set = !hook.url.is_empty();

@@ -156,7 +156,8 @@ pub(super) fn view(s: &State, p: &Pal) -> El {
         }
         form = form.child(col().key("bring-back").pt(14.0).gap(10.0).items_start().border_sides([1.0, 0.0, 0.0, 0.0], p.line)
             .child(body("Do you have a backup that UanOps made of a project?", p.muted))
-            .child(secondary("restore", "Restore a backup", p).on_press(|s: &mut State| (s.backup.restore, s.add.problem) = (Some(Default::default()), None))));
+            .child(secondary("restore", "Restore a backup", p).on_press(|s: &mut State| (s.backup.restore, s.add.problem) = (Some(Default::default()), None)))
+            .children(super::archive::number(s).map(|n| link("show-archived".into(), &format!("Show archived projects ({n})"), p).on_press(super::archive::show))));
         return page(form, s, p);
     };
     let note = match found.has_package {

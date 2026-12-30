@@ -58,9 +58,14 @@ impl Patching {
 
 /// What keeps this update back until it is older.
 pub(super) fn late<'a>(s: &'a State, u: &Update) -> Option<&'a Skipped> {
-    let past = s.patching.past.get(&u.project)?;
     let p = s.apps.iter().find(|x| x.id == u.project)?.project.as_ref()?;
-    too_new(past, p, &s.scans.get(&u.project)?.as_ref().ok()?.manager, u)
+    too_new(s.patching.past.get(&u.project).map_or(&[], |l| &l[..]), s.scans.get(&u.project)?.as_ref().ok()?, p, u)
+}
+/// The older version it goes to until the newest one can be installed.
+pub(super) fn older(s: &State, u: &Update) -> Option<String> {
+    let p = s.apps.iter().find(|x| x.id == u.project)?.project.as_ref()?;
+    let k = uanops_core::patch::meanwhile(s.scans.get(&u.project)?.as_ref().ok()?, p, u)?;
+    Some(format!("Goes to {} now, {} in {}h", k.took.as_ref()?, k.version, k.hours()))
 }
 /// Whether it can be made now.
 fn can(s: &State, u: &Update) -> bool {
@@ -244,7 +249,7 @@ fn progress(s: &State, x: &App, now: &str, p: &Pal) -> El {
     let again = s.busy.get(&x.id) == Some(&"Reinstalling");
     // Room for every step of a project with all the usual checks; with more, the last ones stay in view.
     let high = (steps.len() as f32 * 28.0 + 18.0).clamp(290.0, 410.0);
-    panel(s.busy.get(&x.id).copied().filter(|b| again || [crate::live::MENDING, crate::live::LINTING].contains(b)).unwrap_or("Updating"), &total, p).key("updating")
+    panel(s.busy.get(&x.id).copied().filter(|b| again || [crate::live::MENDING, crate::live::LINTING, crate::live::REMOVING].contains(b)).unwrap_or("Updating"), &total, p).key("updating")
         .child(row().h(high).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
             .child(col().w(370.0).h_full().px(14.0).py(8.0).border_sides([0.0, 1.0, 0.0, 0.0], p.line).scroll(ScrollSpec { stick_bottom: true }).child(list))
             .child(col().w(0.0).grow(1.0).shrink().h_full().px(14.0).py(10.0).scroll(ScrollSpec { stick_bottom: true }).child(printed)))
@@ -280,8 +285,11 @@ pub(super) fn outcome(s: &State, x: &App, p: &Pal) -> Option<El> {
     if done.stage == Stage::Interrupted {
         let names: Vec<&str> = done.changes.iter().map(|c| c.package.as_str()).collect();
         let (i, free) = (s.sel, !s.busy.contains_key(&x.id));
-        let why = format!("UanOps closed before it was done with {}. The packages may be half installed. Put everything back as it is in Git, then update again.", names.join(", "));
-        return Some(panel("The update was interrupted", &ago(done.at_ms), p).child(row().px(14.0).pb(14.0).gap(16.0).items_center().child(body(why, p.text).w(0.0).grow(1.0).shrink().wrap())
+        let why = match &done.stuck {
+            Some(e) => format!("Putting the update of {} back failed. package.json and the lockfile are as they are in Git, but the packages may be half installed. Solve this first, then press Put it back:\n{e}", names.join(", ")),
+            None => format!("UanOps closed before it was done with {}. The packages may be half installed. Put everything back as it is in Git, then update again.", names.join(", ")),
+        };
+        return Some(panel(if done.stuck.is_some() { "The update could not be put back" } else { "The update was interrupted" }, &ago(done.at_ms), p).child(row().px(14.0).pb(14.0).gap(16.0).items_center().child(body(why, p.text).w(0.0).grow(1.0).shrink().wrap())
             .child(if x.on { body("Stop the project first", p.muted) } else if free { primary("undo-update", "Put it back").on_press(move |s: &mut State| finish(s, i, Finish::Undo)) } else { body("Working on it", p.muted) })));
     }
     let mut left = col();
@@ -434,6 +442,7 @@ pub(super) fn history(s: &State, x: &App, p: &Pal) -> El {
     for d in past.iter().take(8) {
         let (word, color) = match d.stage {
             Stage::Begun => ("Under way", p.muted),
+            Stage::Interrupted if d.stuck.is_some() => ("Not put back", p.warn),
             Stage::Interrupted => ("Interrupted", p.warn),
             Stage::Applied => ("Not committed", p.warn),
             Stage::Committed if d.pull_request.is_some() => ("Pull request", p.text),

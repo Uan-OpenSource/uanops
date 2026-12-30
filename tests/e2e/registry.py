@@ -6,8 +6,18 @@ from urllib.parse import unquote
 # `gull` 1.0.0 is vulnerable. `kelp` 1.1.0 no longer has `grow`, which a build may need.
 PACKAGES = {
     'gull': {'1.0.0': "exports.cry = () => 'gull 1.0.0'\n", '1.0.1': "exports.cry = () => 'gull 1.0.1'\n"},
+    'shoal': {'1.0.0': "exports.swim = () => 'shoal 1.0.0'\n"},
     'kelp': {'1.0.0': "exports.grow = () => 'kelp 1.0.0'\n", '1.1.0': "exports.sway = () => 'kelp 1.1.0'\n"},
+    # `shore` takes any version of these.
+    'dune': {v: '' for v in ('1.0.0', '1.1.0', '1.2.0', '2.0.0')},
+    'cove': {v: '' for v in ('1.0.0', '2.0.0')},
+    'shore': {'1.0.0': ''},
+    # In place of CVE Lite, with a version that just came out.
+    'cve-lite-cli': {v: f"#!/usr/bin/env node\nconsole.log('{v}')\n" for v in ('1.50.0', '1.99.0')},
 }
+BINS = {'cve-lite-cli': {'cve-lite': 'index.js'}}
+# What a package brings in: a vulnerable gull, and any kelp 1.
+BRINGS = {'shoal': {'gull': '1.0.0', 'kelp': '^1.0.0'}, 'shore': {'dune': '>=1.0.0', 'cove': '>=1.0.0'}}
 ADVISORY = {'id': 1, 'url': 'https://github.com/advisories/GHSA-gull-gull-gull', 'title': 'Steals chips', 'severity': 'high',
             'vulnerable_versions': '<1.0.1', 'cwe': [], 'cvss': {'score': 7.5, 'vectorString': None}}
 
@@ -15,7 +25,7 @@ ADVISORY = {'id': 1, 'url': 'https://github.com/advisories/GHSA-gull-gull-gull',
 def tarball(name, version, code, script=None):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode='w') as t:
-        for path, text in (('package.json', json.dumps({'name': name, 'version': version, 'main': 'index.js'} | ({'scripts': {'postinstall': 'node install.js'}} if script else {}))), ('index.js', code), ('install.js', script or '')):
+        for path, text in (('package.json', json.dumps({'name': name, 'version': version, 'main': 'index.js', 'dependencies': BRINGS.get(name, {}), 'bin': BINS.get(name, {})} | ({'scripts': {'postinstall': 'node install.js'}} if script else {}))), ('index.js', code), ('install.js', script or '')):
             info = tarfile.TarInfo(f'package/{path}')
             info.size = len(text)
             t.addfile(info, io.BytesIO(text.encode()))
@@ -25,7 +35,8 @@ def tarball(name, version, code, script=None):
 class Registry:
     def __init__(self):
         self.files = {f'/{n}/-/{n}-{v}.tgz': tarball(n, v, code) for n, all in PACKAGES.items() for v, code in all.items()}
-        self.asked, self.broken, self.scripts = [], set(), set()
+        self.asked, self.broken, self.refused, self.scripts = [], set(), set(), set()
+        self.times = {}  # When a version came out, if not long ago.
         self.gates = {}  # A file that waits, by path, until the test lets it go.
         registry = self
 
@@ -47,6 +58,8 @@ class Registry:
             def do_GET(self):
                 path = unquote(self.path.split('?')[0])
                 registry.asked.append(path)
+                if path in registry.refused:
+                    return self.answer(401, {'error': 'Unauthorized'})
                 if path in registry.files:
                     if gate := registry.gates.get(path):
                         gate.wait(120)
@@ -77,10 +90,10 @@ class Registry:
         for v in PACKAGES[name]:
             path = f'/{name}/-/{name}-{v}.tgz'
             sha = base64.b64encode(hashlib.sha512(self.files[path]).digest()).decode()
-            versions[v] = {'name': name, 'version': v, 'main': 'index.js', 'dist': {'tarball': self.url + path, 'integrity': f'sha512-{sha}'}}
+            versions[v] = {'name': name, 'version': v, 'main': 'index.js', 'dependencies': BRINGS.get(name, {}), 'bin': BINS.get(name, {}), 'dist': {'tarball': self.url + path, 'integrity': f'sha512-{sha}'}}
             if path in self.scripts:
                 versions[v] |= {'hasInstallScript': True, 'scripts': {'postinstall': 'node install.js'}}
-        return {'name': name, 'dist-tags': {'latest': list(versions)[-1]}, 'versions': versions, 'time': {v: '2020-01-01T00:00:00.000Z' for v in versions}}
+        return {'name': name, 'dist-tags': {'latest': list(versions)[-1]}, 'versions': versions, 'time': {v: self.times.get((name, v), '2020-01-01T00:00:00.000Z') for v in versions}}
 
     def scripted(self, name, version, note):
         """Gives a version an install script that writes down in a file each time it runs."""

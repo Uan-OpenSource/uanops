@@ -62,9 +62,35 @@ Most of these have a button. Press **Fix** below the list, or open a rule and pr
 - One that the lockfile does not follow is applied by installing again.
 - If only the installed packages are out of step, the button is **Reinstall packages**.
 
+A package only moves when its version no longer fits the new range. With Safe Chain turned on, UanOps then takes the newest version that fits, is old enough and has no known vulnerability. If there is none, that override stays as it was: it is listed as left out, with the hours to wait, and the others are fixed.
+
 UanOps never adds an override this way. Rule DM001 is about packages: their makers no longer support them, or they hold back a fix. Those have no button, because you have to choose what to use instead.
 
 UanOps then installs, runs your checks before and after, and scans again. If a vulnerability comes back without the override, everything is put back. Otherwise you try it, then commit or undo. Nothing is fixed without you asking for it.
+
+## Which overrides are still needed
+
+An override stays in `package.json` long after its reason is gone. Press **Check which are still needed** under **Overrides and upkeep**. UanOps leaves out each one on a copy, asks npm or pnpm which versions they would take, and looks those up. It does so with your lockfile and with a new one. Nothing is installed and nothing in the project changes.
+
+- **Still needed**: a known vulnerability comes back without it. You see which.
+- **Not for security**: none comes back. You see the versions a new lockfile would take instead.
+- **Cannot tell**: a registry did not answer or wants a login. This does not mean that it can go.
+
+UanOps also leaves out all that are not for security together, because one can depend on another. If a new lockfile alone would get rid of a vulnerable version, it says so.
+
+To remove some, tick them and press **Remove**. Nothing is ticked for you: an override can also be there because a newer version does not work. UanOps then installs, runs your checks before and after, and scans again. If a vulnerability comes back, everything is put back. Otherwise you try it, then commit or undo.
+
+This works with npm and pnpm, not yet with Yarn and Bun, and goes by npm's list of known vulnerabilities. The answers are gone when you close UanOps or when the lockfile changes. In a terminal it is `uanops patches needed <id>`.
+
+## False alarms
+
+A rule can be wrong. OA008 for example complains about an old `minimatch` 3 when the override is `minimatch@^10`, which is only about version 10. Open the rule to see the override and the versions in the lockfile. When these prove that the finding is false, UanOps says so.
+
+Press **False alarm**, say why if you like, and press **Mark it**. The finding then no longer counts in this project, **Fix** leaves it alone, and it moves to **False alarms** below the list. It counts again when you press **Count it again**, or when the override, the versions it is about or the finding change.
+
+**Copy report** and **Open an issue** tell the makers of CVE Lite. The report has the override, the versions and what the tool said, but not the name or folder of your project. The name of a package is left out if your project's `.npmrc` gets it from another registry than npm's. Read it before you send it: UanOps sends nothing by itself.
+
+You cannot mark a known vulnerability in a package this way, nor a finding that CVE Lite can fix by itself.
 
 ## Where a package is used
 
@@ -112,7 +138,7 @@ Gitleaks looks for passwords and keys in your commits before UanOps pushes them.
 
 ## Safe Chain
 
-Aikido Safe Chain checks what is installed. It refuses known malware, and versions younger than 48 hours unless you choose another time in **Settings**, under **Tool options**. Turn it on in a project's **Settings**, or for all projects on the **Security** screen. While it is on, UanOps installs nothing without it: if it is not installed yet, **Packages** offers **Install Safe Chain** in place of the update.
+Aikido Safe Chain checks what is installed. It refuses known malware, and versions younger than 48 hours unless you choose another time in **Settings**, under **Tool options**. Turn it on in a project's **Settings**, or for all projects on the **Security** screen. **Turn off for all** is in **Settings**, under **Security tools**, and asks once more first: what UanOps installs is then no longer checked for malware. While it is on, UanOps installs nothing without it: if it is not installed yet, **Packages** offers **Install Safe Chain** in place of the update.
 
 Whether Safe Chain is on or not, a package's own install command only runs when you allow it. See [Updates](updates.md).
 

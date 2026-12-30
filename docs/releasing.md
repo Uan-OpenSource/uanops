@@ -34,7 +34,7 @@ cargo test --locked -p uanops-core -- --ignored
 tools/package.sh
 ```
 
-It works from the last commit, tags it on this computer, and writes six packages to `out/packages`: the installer and the zip for Windows, the `.deb`, the `.rpm` and the archive for Linux, and the source code. Each has its checksum in a file of its own, such as `uanops-<version>-linux-x64.deb.sha256`, and `SHA256SUMS` holds them all. It stops when a licence is missing or when a file names a folder of this computer.
+It works from the last commit, tags it on this computer, and writes six packages to `out/packages`: the installer and the zip for Windows, the `.deb`, the `.rpm` and the archive for Linux, and the source code. `SHA256SUMS` holds the checksum of each. It stops when a licence is missing or when a file names a folder of this computer.
 
 The app for the Mac is made on a Mac, from the source archive of this same version and with the notices that are in the other packages:
 
@@ -56,7 +56,7 @@ gitleaks git .
 
 ## 4. Try the packages
 
-For Linux, start with `tools/try-linux-packages.sh`. Then try them by hand: not the build in `target/`, but the files that people get, each on a computer or account that never had UanOps:
+For Linux, start with `tools/try-linux-packages.sh`. For Windows, start with `python3 tests/installer.py <the uanops.exe from the zip>`, inside WSL: it installs and uninstalls under another name, so it does not touch a UanOps that is there. Then try them by hand: not the build in `target/`, but the files that people get, each on a computer or account that never had UanOps:
 
 1. Follow [Install](manual/install.md) word by word, with the checksum.
 2. Write down what Windows says when it opens a program it does not know.
@@ -71,7 +71,7 @@ For Linux, start with `tools/try-linux-packages.sh`. Then try them by hand: not 
 This needs the owner's approval, which names the version, the commit and the repository.
 
 1. Push the commit and its tag.
-2. Make a release on GitHub from that tag, as a draft. Add all fifteen files: seven packages, a `.sha256` for each, and `SHA256SUMS`. Put the checksums in the text too, and what the changelog says.
+2. Make a release on GitHub from that tag, as a draft. Add all eight files: seven packages and `SHA256SUMS`. GitHub shows the checksum of each file beside it. Put the checksums in the text too, and what the changelog says.
 3. Say at the top that it is a beta, that Windows and macOS warn about it because it is not signed, and which systems it was tested on.
 4. Leave **Set as a pre-release** off. UanOps does not tell people about pre-releases.
 5. Publish it.

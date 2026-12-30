@@ -41,7 +41,27 @@ If the project is a folder in a larger repository, add `--whole` to save all of 
 
 `projects restore` with only a file checks it. With a new folder it restores the project there and adds it to the list, with its old port if that is free. Git settings and hooks that start programs are named first, and nothing is restored until you add `--trust`. Install its packages again before you start it.
 
-For a project in WSL, add `--host wsl:<distro>` when you restore it. The folder for the backup can also be one in Windows, such as `C:\Backups`. In the window all of this is under **Back up** and **Restore a backup**; see [Backing up and restoring](backup.md).
+For a project in WSL, add `--host wsl:<distro>` when you restore it. The folder for the backup can also be one in Windows, such as `C:\Backups`. In the window all of this is under **Back up** and **Restore a backup**; see [Backups and archives](backup.md).
+
+## Archiving a project
+
+```
+uanops projects archive <project>
+uanops projects archive <project> --to <folder> --yes
+uanops projects archive <project> --to <folder> --yes --keep-online <address>
+uanops projects archived
+uanops projects archived check
+uanops projects archived offline <project>
+uanops projects archived online <project> <address>
+uanops projects archived put-back <project>
+uanops projects archived finish <project>
+```
+
+For a finished project: one checked file is left, its folder is deleted, and it leaves the list. The first command shows what that means and why it may not be possible now, and changes nothing. With `--yes` it is done, without asking again. `--links` goes on without what links outside the project lead to. `.env` files are always in the archive.
+
+If its site is online, or UanOps cannot tell, it stops until you say what is true: `--offline`, or `--keep-online` with the address to have it watched. `archived check` looks up those that are watched. `archived offline` and `archived online` say it later.
+
+`projects archived` lists them and says when a file is gone. If archiving was cut off, it names the command to go on with: `put-back` gives the folder its name back, `finish` deletes what is left of it. To bring a project back, use `projects restore` with the file. See [Backups and archives](backup.md).
 
 ## Updates and security
 
@@ -59,12 +79,13 @@ uanops tools run gitleaks <project>
 uanops tools log cve-lite <project>
 uanops tools updates
 uanops tools update cve-lite
+uanops tools update cve-lite --now
 uanops tools database update
 uanops tools report <project> html > report.html
 uanops packages find <package or CVE number>
 ```
 
-`patches commit-all` commits every finished update, and `patches overrides` fixes the overrides that can be fixed without you choosing something. `patches lint` sets up Biome where the lint script cannot run. They only show what they would do until you add `--yes`. `patches scripts` lists the install scripts that wait for an answer or have one. Add `--allow`, `--refuse` or `--forget` and the package, and `--all-projects` if it holds everywhere. `tools run gitleaks` looks for secrets in the commits that are not pushed yet, and with `--all` in every commit. `tools database` says how old CVE Lite's own database is; add `--host wsl:<distro>` for projects in WSL. `tools report` also writes `sarif`, `cyclonedx` and `spdx`.
+`patches commit-all` commits every finished update, and `patches overrides` fixes the overrides that can be fixed without you choosing something. `patches lint` sets up Biome where the lint script cannot run. They only show what they would do until you add `--yes`. `patches scripts` lists the install scripts that wait for an answer or have one. Add `--allow`, `--refuse` or `--forget` and the package, and `--all-projects` if it holds everywhere. `tools run gitleaks` looks for secrets in the commits that are not pushed yet, and with `--all` in every commit. `tools database` says how old CVE Lite's own database is; add `--host wsl:<distro>` for projects in WSL. `tools update` with `--now` also takes a version that is not two days old yet. `tools report` also writes `sarif`, `cyclonedx` and `spdx`.
 
 `patches changes` lists what was changed in a project, newest first. `packages find` says which projects use a package or are affected by a vulnerability, as of their last scans.
 

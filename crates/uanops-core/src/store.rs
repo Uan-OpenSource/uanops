@@ -1,4 +1,5 @@
 //! Everything UanOps saves goes through [`Store`]. The format is still an open decision, so nothing else may assume files.
+use crate::archive::Archived;
 use crate::events::Event;
 use crate::notices::Notices;
 use crate::packages::Scan;
@@ -20,6 +21,10 @@ pub trait Store: Send + Sync {
     fn load_settings(&self) -> Result<Settings, String>;
     /// As [`Store::change_registry`].
     fn change_settings(&self, f: &mut dyn FnMut(&mut Settings) -> Result<(), String>) -> Result<(), String>;
+    /// An error when it cannot be read: it may be the only place that says where the last copy of a project is.
+    fn load_archives(&self) -> Result<Vec<Archived>, String>;
+    /// As [`Store::change_registry`].
+    fn change_archives(&self, f: &mut dyn FnMut(&mut Vec<Archived>) -> Result<(), String>) -> Result<(), String>;
     fn load_notices(&self) -> Result<Notices, String>;
     fn change_notices(&self, f: &mut dyn FnMut(&mut Notices)) -> Result<(), String>;
     /// None when there is none or it cannot be read: a scan can always be made again.
@@ -43,6 +48,11 @@ pub trait Store: Send + Sync {
     fn events(&self) -> Vec<Event>;
     /// Another number after every new event, without reading them.
     fn events_stamp(&self) -> u64;
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Archives {
+    archives: Vec<Archived>,
 }
 
 pub struct Lock(std::fs::File);
@@ -342,6 +352,17 @@ impl Store for JsonStore {
         let mut s = self.load_settings()?;
         f(&mut s)?;
         self.write("settings.json", &s)
+    }
+
+    fn load_archives(&self) -> Result<Vec<Archived>, String> {
+        Ok(self.read::<Archives>("archives.json")?.archives)
+    }
+
+    fn change_archives(&self, f: &mut dyn FnMut(&mut Vec<Archived>) -> Result<(), String>) -> Result<(), String> {
+        let _lock = self.lock("archives.lock")?;
+        let mut all: Archives = self.read("archives.json")?;
+        f(&mut all.archives)?;
+        self.write("archives.json", &all)
     }
 
     fn load_notices(&self) -> Result<Notices, String> {

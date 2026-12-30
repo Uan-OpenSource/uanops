@@ -13,7 +13,7 @@ The same pages are inside UanOps: press **F1** on any screen, or **Help** in the
 - [Deploying](deploying.md)
 - [Dependencies](dependencies.md)
 - [Housekeeping](housekeeping.md)
-- [Backing up and restoring](backup.md)
+- [Backups and archives](backup.md)
 - [Logs and notifications](logs.md)
 - [Terminal](terminal.md)
 - [Settings and schedule](settings.md)

@@ -18,6 +18,7 @@ pub fn view(s: &State, p: &Pal) -> El {
         _ if s.page == PREFERENCES => return settings::view(s, p),
         _ if s.page == NOTICES => return notices::view(s, p),
         _ if s.page == TERMINAL && !(s.apps.is_empty() && s.terminal.open.is_empty()) => return terminal::view(s, p),
+        _ if s.page == 1 && s.filter == archive::FILTER && s.only.is_none() => return archived(s, p),
         _ if s.apps.is_empty() => return add::view(s, p),
         _ => {}
     }
@@ -61,6 +62,14 @@ pub(super) fn notice(s: &State, p: &Pal) -> El {
     row().px(14.0).py(9.0).gap(14.0).items_center().radius(8.0).fill(p.surface).border(1.0, if s.notice == s.said { p.line } else { p.bad.alpha(0.55) })
         .child(t(text.clone(), BODY, p.text).grow(1.0).shrink().wrap())
         .children(results(s, p)).children((s.notice != s.said).then(|| copy("cp-notice", s, "", "Copy this message", p, |s| uanops_core::veil::Veil::default().hide(s.notice.as_deref().unwrap_or_default())))).child(link("notice".into(), "Dismiss", p).on_press(|s: &mut State| s.notice = None))
+}
+
+/// Why a scan is incomplete, in full: the end of such a message often says what to do.
+pub(super) fn incomplete(s: &State, x: &App, p: &Pal) -> Option<El> {
+    let why = x.scan_problem.as_ref()?;
+    Some(row().px(14.0).py(7.0).gap(12.0).items_start().border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(chip("Incomplete".into(), p.warn))
+        .child(col().key("incomplete").w(0.0).grow(1.0).max_h(120.0).scroll(ScrollSpec { stick_bottom: false }).child(body(why.clone(), p.text).wrap()))
+        .child(copy("cp-incomplete", s, "", "Copy this message", p, |s| s.apps.get(s.sel).map_or(String::new(), |x| super::copy::safe(s, &x.id, &super::copy::incomplete(x))))))
 }
 
 /// Leads from the message about a check to what it found, unless that is on the screen already.
@@ -156,6 +165,13 @@ pub(super) fn open(i: usize, tab: usize) -> impl Fn(&mut State) + 'static {
     }
 }
 
+/// Projects, while its filter shows those that were put away.
+fn archived(s: &State, p: &Pal) -> El {
+    col().px(20.0).py(18.0).gap(12.0)
+        .child(header("Projects", "", p).child(primary("add-project", "Add project").on_press(crate::live::open_add)))
+        .children(s.notice.iter().map(|_| notice(s, p)))
+        .child(filters(s, p)).child(archive::list(s, p))
+}
 fn projects(s: &State, p: &Pal) -> El {
     // Changes is as wide as what is left.
     const CHANGES: f32 = 84.0;
@@ -294,6 +310,7 @@ pub(super) fn packages(s: &State, x: &App, p: &Pal) -> El {
     let version = |v: &Option<String>| v.clone().unwrap_or_default();
     // What holds it back is told in full below its row.
     let plain = |u: &Update| if u.held || u.holders.is_empty() { notes(u) } else { u.titles.join("; ") };
+    let plain = |u: &Update| [patch::older(s, u).unwrap_or_default(), plain(u)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(". ");
     let said = |u: &Update| patch::late(s, u).map_or_else(|| plain(u), |k| if k.needs == k.package { format!("In {}h", k.hours()) } else { format!("In {}h: {}", k.hours(), k.what()) });
     sort(s, "packages", &mut mine, |c, a, b| match c {
         0 => words(&a.package, &b.package),
@@ -326,7 +343,9 @@ pub(super) fn packages(s: &State, x: &App, p: &Pal) -> El {
         if stuck > 0 && i == now - stuck {
             rows = rows.child(section("Held back by another package", stuck, p).border_sides([1.0, 0.0, 0.0, 0.0], p.line));
         }
-        let why = u.held_why().filter(|_| part(u) == 1);
+        // Without room for notes, how long to wait is told below it too.
+        let wait = || patch::late(s, u).map(|k| format!("{}. {}", k.what(), k.when())).or_else(|| patch::older(s, u)).filter(|_| !notable);
+        let why = u.held_why().filter(|_| part(u) == 1).or_else(wait);
         if young > 0 && i == now {
             rows = rows.child(section("Too new to install yet", young, p).border_sides([1.0, 0.0, 0.0, 0.0], p.line));
         }
@@ -339,7 +358,7 @@ pub(super) fn packages(s: &State, x: &App, p: &Pal) -> El {
             .children(why.map(|w| row().pl(44.0).pr(14.0).pb(9.0).child(body(w, p.muted).w(0.0).grow(1.0).wrap())));
     }
     let table = panel("Updates", &note, p).min_h(0.0).grow(1.0).shrink()
-        .children(x.scan_problem.iter().map(|e| line(p).child(chip("Incomplete".into(), p.warn)).child(body(e.clone(), p.text).grow(1.0).shrink().truncate())))
+        .children(incomplete(s, x, p))
         .child(row().h(28.0).px(14.0).gap(12.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line)
             .child(patch::tick_all(s, x, p)).children(h(0, "Package", false)).children(h(1, "Installed", false)).children(h(2, "Update to", false)).children(h(3, "Size", true)).children(h(4, "Security", true))
             .child(row().w(0.0).grow(1.0).shrink().children(notable.then(|| th(s, "packages", 5, "Notes", true, p)))).child(right(66.0, el())))
@@ -353,6 +372,7 @@ pub(super) fn packages(s: &State, x: &App, p: &Pal) -> El {
     let side = panel("Overrides", &overrides.len().to_string(), p).min_h(0.0).shrink()
         .child(row().px(14.0).pb(10.0).child(body(if overrides.is_empty() { "None.".into() }
             else { format!("Without a known vulnerability now: {quiet}. Either the override fixed it, or it is no longer needed.") }, p.muted).w(0.0).grow(1.0).wrap()))
+        .children((!overrides.is_empty()).then(|| row().px(14.0).pb(10.0).child(link("see-needed".into(), "Find out on Security", p).on_press(|s: &mut State| s.tab = super::project::SAFETY))))
         .child(col().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
     let past = patch::history(s, x, p);
     let half = |e: El| e.w(0.0).grow(1.0).max_h(180.0);

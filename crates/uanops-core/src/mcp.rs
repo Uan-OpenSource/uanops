@@ -308,6 +308,7 @@ fn get_project(d: &Desk, args: &Args, cancel: &Cancel) -> Told {
     if let Some(l) = waiting {
         let broke: Vec<&str> = l.checks.iter().filter(|c| c.broke()).map(|c| c.name.as_str()).collect();
         todo.push(match l.stage {
+            Stage::Interrupted if l.stuck.is_some() => "An update could not be put back. The person sees why in UanOps, and has to undo it there.".into(),
             Stage::Interrupted => "An update was interrupted. The person has to undo it in UanOps.".into(),
             _ if !broke.is_empty() => format!("An update is installed but not committed, and broke: {}. get_update_history shows what they printed.", broke.join(", ")),
             _ => "An update is installed and waits for the person to try it, and to commit or undo it.".into(),
@@ -353,14 +354,16 @@ fn list_updates(d: &Desk, args: &Args, _: &Cancel) -> Told {
     let single = args.text("project").is_some();
     let mut all: Vec<packages::Update> = scans.iter().flat_map(|(p, s)| packages::updates(p, s)).filter(|u| args.text("package").is_none_or(|n| u.package == n)).collect();
     all.sort_by(|a, b| (b.severity, a.held, &a.package, &a.project).cmp(&(a.severity, b.held, &b.package, &b.project)));
-    let late: HashMap<String, Vec<patch::Skipped>> = scans.iter().map(|(p, _)| (p.id.clone(), d.store.load_patches(&p.id).ok().and_then(|l| l.into_iter().next()).map_or(Vec::new(), |l| l.skipped))).collect();
+    let known: HashMap<String, (&Project, &Scan, Vec<patch::Patch>)> = scans.iter().map(|(p, s)| (p.id.clone(), (p, s, d.store.load_patches(&p.id).unwrap_or_default()))).collect();
     let (total, limit) = (all.len(), args.count("limit", 50));
     let rows: Vec<Value> = all.iter().take(limit).map(|u| {
-        let wait = late[&u.project].iter().find(|k| k.package == u.package && k.until_ms > now_ms());
+        let (p, s, past) = &known[&u.project];
+        let (wait, meanwhile) = (patch::too_new(past, s, p, u), patch::meanwhile(s, p, u));
         let mut v = json!({
             "package": u.package, "installed": u.from, "update_to": u.to, "step": u.size, "vulnerability": u.severity.map(Severity::word), "in_folders": u.members,
             "held_back": u.held_why(), "too_new": wait.map(|k| format!("{}, can be installed in {} hours", k.what(), (k.until_ms - now_ms()).div_ceil(3_600_000))),
         });
+        if let Some(k) = meanwhile { v["goes_to_for_now"] = json!(format!("{}, because {}", k.took.as_deref().unwrap_or_default(), k.what())) }
         if u.held { v["on_hold"] = json!(true) }
         if !single { v["project"] = json!(u.project) }
         tidy(v)

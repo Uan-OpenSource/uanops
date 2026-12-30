@@ -5,6 +5,7 @@ use crate::events::{Area, Event, How, note};
 use crate::host::{Cancel, Host};
 use crate::hosts::Hosts;
 use crate::notices::{self, Kind, kind};
+use crate::online;
 use crate::packages::{HOUR, Scan, Severity, Update, now_ms, scan_all, scan_saved, updates};
 use crate::patch::{self, Patch, Prepared, Said, Stage};
 use crate::registry::{Prepare, Project};
@@ -77,6 +78,8 @@ fn wanted(p: &Project, u: &Update) -> bool {
 }
 
 pub enum Told<'a> {
+    /// Archived projects were looked up again.
+    Watched,
     ScanBegun(&'a Project),
     Scanned(&'a Project, Result<Scan, String>),
     /// Its packages are about to be changed.
@@ -89,6 +92,8 @@ pub enum Told<'a> {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub scanned: usize,
+    /// Archived projects whose site is online.
+    pub watched: usize,
     pub ready: Vec<String>,
     /// Projects left as they were, and why.
     pub left: Vec<String>,
@@ -122,6 +127,11 @@ pub fn run(hosts: &Hosts, store: &dyn Store, scans: bool, now: bool, cancel: &Ca
     if scans && !due.scan.is_empty() {
         report.scanned = due.scan.len();
         scan_all(hosts, store, &due.scan, true, cancel, &|p| tell(Told::ScanBegun(p)), &|p, r| tell(Told::Scanned(p, r)));
+    }
+    // Nobody else looks at these, so they are looked at also when scans are turned off.
+    report.watched = online::check_due(hosts, store, settings.scan_hours, now, cancel)?;
+    if report.watched > 0 {
+        tell(Told::Watched);
     }
     for p in &due.prepare {
         if cancel.is_set() {

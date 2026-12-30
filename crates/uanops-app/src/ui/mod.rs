@@ -3,6 +3,7 @@
 //! Lime means action or selection, nothing else. Surfaces are flat with one-pixel borders.
 //! Every status carries a word, not only a colour.
 
+pub mod archive;
 pub mod backup;
 mod browser;
 mod builds;
@@ -14,6 +15,7 @@ mod detail;
 pub mod finder;
 pub mod help;
 pub mod add;
+pub mod needed;
 pub mod patch;
 pub mod project;
 pub mod deps;
@@ -169,8 +171,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         DETAIL => detail::view(s, &p),
         _ => dashboard(s, &p),
     };
+    // Without a key of its own, Rune takes a page for the one before it, and slides its parts from there across the buttons.
     trail::buttons(row()).w_full().fill(p.page).child(sidebar(s))
-        .child(col().w(0.0).grow(1.0).shrink().h_full().children(tips::banner(s, &p)).children(live::unfit(s, &p)).children(live::silence(s, &p)).children(trail::bar(s, &p)).child(page.grow(1.0).min_h(0.0).w_full()))
+        .child(col().w(0.0).grow(1.0).shrink().h_full().children(tips::banner(s, &p)).children(live::unfit(s, &p)).children(live::silence(s, &p)).children(trail::bar(s, &p)).child(page.key(format!("page-{}", s.page)).grow(1.0).min_h(0.0).w_full()))
         .children(commit::view(s, &p)).children(finder::view(s, &p))
 }
 
@@ -683,7 +686,7 @@ fn filters(s: &State, p: &Pal) -> El {
             })
             .child(t(name, inter(13.0, 500.0), p.text)).child(t(count.to_string(), SMALL, p.muted)));
     }
-    out
+    out.children(archive::number(s).map(|n| pill("filter-archived".into(), "Archived", n, s.only.is_none() && s.filter == archive::FILTER, p).on_press(archive::show)))
 }
 
 fn projects(s: &State, p: &Pal) -> El {

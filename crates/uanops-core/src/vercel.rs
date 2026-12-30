@@ -90,28 +90,56 @@ pub fn sites(host: &dyn Host, p: &Project, team: &Team) -> Result<Vec<Site>, Str
     Ok(all)
 }
 
+const FILE: &str = ".vercel/project.json";
+
+/// Where the project this folder is linked to is online, and the page where it is managed. The first is empty when it has no
+/// production, and None means that Vercel does not have the project any more.
+pub fn online(host: &dyn Host, p: &Project) -> Result<Option<(String, String)>, String> {
+    let v: Value = serde_json::from_str(&host.read_file(&format!("{}/{FILE}", p.path))?).map_err(|e| e.to_string())?;
+    let team = teams(host, p)?.into_iter().find(|t| v["orgId"] == t.id.as_str()).ok_or("whoever is signed in to Vercel there is not in the team this folder is linked to")?;
+    let (all, whole) = listed(host, p, &["vercel", "project", "list", "--json", "--scope", &team.slug], "projects")?;
+    match all.iter().find(|s| s["id"] == v["projectId"]) {
+        Some(s) => Ok(Some((s["latestProductionUrl"].as_str().filter(|u| u.starts_with("https://")).unwrap_or_default().into(), format!("https://vercel.com/{}/{}", team.slug, name_or_id(&s["name"]).unwrap_or_default())))),
+        None if whole => Ok(None),
+        None => Err("there are more projects on Vercel than UanOps looks through".into()),
+    }
+}
+
 /// Both end up in a command or a file, so nothing that could be taken for an option gets through.
 fn name_or_id(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).map(String::from)
 }
 
+fn asking(p: &Project, argv: &[&str]) -> Run {
+    let mut run = Run::new(argv.iter().copied()).cwd(&p.path).timeout(LIST);
+    // A test puts a stand-in beside its project, so that the real one, with the login of whoever runs it, is never asked.
+    if cfg!(test) && let Some(own) = std::path::Path::new(&p.path).parent().map(|d| d.join("vercel")).filter(|f| f.exists()) {
+        run.argv[0] = own.to_string_lossy().into();
+    }
+    run
+}
+
 /// Vercel gives a list in parts.
 fn pages(host: &dyn Host, p: &Project, argv: &[&str], what: &str) -> Result<Vec<Value>, String> {
+    listed(host, p, argv, what).map(|x| x.0)
+}
+/// Also whether that is all of it.
+fn listed(host: &dyn Host, p: &Project, argv: &[&str], what: &str) -> Result<(Vec<Value>, bool), String> {
     let (mut all, mut next) = (Vec::new(), String::new());
     for _ in 0..20 {
         let mut argv = argv.to_vec();
         if !next.is_empty() {
             argv.extend(["--next", &next]);
         }
-        let out = host.run(&Run::new(argv).cwd(&p.path).timeout(LIST), &Cancel::default()).map_err(absent)?;
+        let out = host.run(&asking(p, &argv), &Cancel::default()).map_err(absent)?;
         if !out.ok() {
             return Err(why(&out, LIST));
         }
         let v: Value = serde_json::from_str(&out.stdout).map_err(|_| "this version of `vercel` gives no list UanOps can read. `npm install -g vercel` updates it".to_string())?;
         all.extend(v[what].as_array().ok_or_else(|| format!("the answer from `vercel` has no {what} in it"))?.iter().cloned());
-        next = match &v["pagination"]["next"] { Value::Number(n) => n.to_string(), Value::String(s) if !s.starts_with('-') => s.clone(), _ => break };
+        next = match &v["pagination"]["next"] { Value::Number(n) => n.to_string(), Value::String(s) if !s.starts_with('-') => s.clone(), Value::Null => return Ok((all, true)), _ => break };
     }
-    Ok(all)
+    Ok((all, false))
 }
 
 /// Links the folder to a project that is on Vercel already. `vercel link` would do that too, but it also writes the
@@ -126,7 +154,6 @@ pub fn link(host: &dyn Host, store: &dyn Store, p: &Project, team: &Team, site: 
 }
 
 fn link_unseen(host: &dyn Host, p: &Project, team: &Team, site: &Site) -> Result<(), String> {
-    const FILE: &str = ".vercel/project.json";
     const IGNORE: &str = ".vercel/.gitignore";
     let there = |f: &str| ask::<Option<u64>>(host, &Files::Size { path: format!("{}/{f}", p.path) });
     if there(FILE)?.is_some() {
@@ -149,7 +176,7 @@ fn link_unseen(host: &dyn Host, p: &Project, team: &Team, site: &Site) -> Result
 /// Newest first.
 pub fn deployments(host: &dyn Host, p: &Project) -> Result<Vec<Deployment>, String> {
     must_be_linked(host, p)?;
-    let out = host.run(&Run::new(["vercel", "ls", "--json"]).cwd(&p.path).timeout(LIST), &Cancel::default()).map_err(absent)?;
+    let out = host.run(&asking(p, &["vercel", "ls", "--json"]), &Cancel::default()).map_err(absent)?;
     if !out.ok() {
         return Err(why(&out, LIST));
     }

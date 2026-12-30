@@ -16,6 +16,8 @@ A list of things to do, the most urgent first. Each line leads to the place wher
 
 **Missing** means that a program your projects need, such as pnpm, is not installed where they are. **Too old** is a Node.js that is older than a project asks for. Both lead to **Settings**, which says where to get it.
 
+An archived project is in the list when its site is still online and has a serious vulnerability, when it could not be looked up for days, or when nobody said whether it is online. See [Backups and archives](backup.md).
+
 ## Running now
 
 What is running, with its port, how long it has been running and its memory. **Open** shows the project in your browser and **Stop** ends it.

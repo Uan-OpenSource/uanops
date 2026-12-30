@@ -10,6 +10,8 @@ pub fn program() -> Result<std::path::PathBuf, String> {
 }
 
 pub mod add;
+pub mod alarms;
+pub mod archive;
 pub mod backup;
 pub mod agent;
 pub mod browser;
@@ -22,7 +24,9 @@ pub mod holders;
 pub mod host;
 pub mod hosts;
 mod managers;
+pub mod needed;
 pub mod notices;
+pub mod online;
 pub mod packages;
 pub mod pages;
 mod parents;
@@ -34,6 +38,7 @@ pub mod lint;
 pub mod mcp;
 pub mod needs;
 pub mod record;
+mod refused;
 pub mod registry;
 pub mod release;
 pub mod schedule;

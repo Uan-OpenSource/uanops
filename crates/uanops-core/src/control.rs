@@ -253,6 +253,10 @@ pub enum Setting {
     OwnCheck(String, Option<String>),
     /// Lets a step run that UanOps does not know, or no longer.
     Allow(String, bool),
+    /// A finding about an override is false, as the person says.
+    FalseAlarm(crate::alarms::Mark),
+    /// The finding of this rule about this package and override counts again.
+    RealAlarm(String, String, String),
     /// None removes it.
     Env(String, Option<String>),
 }
@@ -315,6 +319,8 @@ pub fn set(store: &dyn Store, id: &str, what: &Setting) -> Result<(), String> {
         Setting::Allow(_, true) => (Area::Packages, "Allowed a step to run with checks and installs".into()),
         Setting::Allow(_, false) => (Area::Packages, "Stopped allowing a step to run with checks and installs".into()),
         // Values may be secrets.
+        Setting::FalseAlarm(m) => (Area::Security, format!("Marked {} on the override {} as a false alarm", m.rule, m.key)),
+        Setting::RealAlarm(rule, _, key) => (Area::Security, format!("{rule} on the override {key} counts again")),
         Setting::Env(k, Some(_)) => (Area::Projects, format!("Set the variable {k}")),
         Setting::Env(k, None) => (Area::Projects, format!("Removed the variable {k}")),
     };
@@ -340,6 +346,11 @@ pub fn set(store: &dyn Store, id: &str, what: &Setting) -> Result<(), String> {
                 };
             }
             Setting::Allow(step, on) => { if on { p.checking.allowed.insert(step); } else { p.checking.allowed.remove(&step); } }
+            Setting::FalseAlarm(m) => {
+                p.false_alarms.retain(|x| (&x.rule, &x.package, &x.key) != (&m.rule, &m.package, &m.key));
+                p.false_alarms.push(m);
+            }
+            Setting::RealAlarm(rule, package, key) => p.false_alarms.retain(|x| (&x.rule, &x.package, &x.key) != (&rule, &package, &key)),
             Setting::Env(k, Some(v)) => { p.env.insert(k, v); }
             Setting::Env(k, None) => { p.env.remove(&k); }
         }

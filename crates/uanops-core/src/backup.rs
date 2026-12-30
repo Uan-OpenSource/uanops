@@ -10,7 +10,7 @@ use crate::packages::now_ms;
 use crate::patch::{Patch, Stage};
 use crate::project::must;
 use crate::registry::{HostId, Project, Registry};
-use crate::store::Store;
+use crate::store::{Lock, Store};
 use crate::{tidy, trust, wake, when};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,9 @@ pub struct About {
     pub bytes: u64,
     /// Whether files such as `.env.local`, and variables set in UanOps, are in it.
     pub env: bool,
+    /// Whether the project had any of those. Backups made up to 0.1.35 do not say.
+    #[serde(default)]
+    pub any_env: Option<bool>,
     /// Folders that can be made again and are not in it.
     pub left_out: Vec<String>,
     /// Programs it was used with, such as `node v24.1.0`.
@@ -65,8 +68,17 @@ pub struct Look {
     pub left_kb: u64,
     /// What is nowhere else, such as `3 commits not pushed`.
     pub only_here: Vec<String>,
+    /// How many commits could be pushed: there is a remote that does not have them.
+    pub to_push: usize,
     /// What it cannot hold, or what to know about where it goes.
     pub warnings: Vec<String>,
+    /// What would be lost if the folder went. It cannot be archived.
+    pub blocks: Vec<String>,
+    /// Links that lead out of the project. What they lead to stays, and is not in the file.
+    pub outside: Vec<String>,
+    /// Only when it is to be archived: whether its site is online.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<crate::online::Look>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -78,7 +90,7 @@ pub struct Wish {
     pub zip: bool,
 }
 
-fn pack<T: DeserializeOwned>(host: &dyn Host, what: &Pack, cancel: &Cancel) -> Result<T, String> {
+pub(crate) fn pack<T: DeserializeOwned>(host: &dyn Host, what: &Pack, cancel: &Cancel) -> Result<T, String> {
     serde_json::from_value(host.pack(what, cancel)?).map_err(|e| e.to_string())
 }
 fn git(host: &dyn Host, at: &str, argv: &[&str]) -> Result<String, String> {
@@ -89,7 +101,7 @@ fn count(n: usize, one: &str, many: &str) -> Option<String> {
 }
 
 /// The folder to save, where the project is in it, and whether that is a repository.
-fn root(host: &dyn Host, p: &Project, whole: bool) -> Result<(String, String, bool), String> {
+pub(crate) fn root(host: &dyn Host, p: &Project, whole: bool) -> Result<(String, String, bool), String> {
     if !host.is_dir(&p.path)? {
         return Err(format!("there is no folder {}", p.path));
     }
@@ -149,27 +161,27 @@ fn lent(host: &dyn Host, top: &str) -> Result<(), String> {
 }
 
 /// What Git, or nobody, has besides this folder. Err when Git does not answer: saying nothing would sound safe.
-fn only_here(host: &dyn Host, top: &str, repo: bool, env: usize) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
+fn only_here(host: &dyn Host, top: &str, repo: bool, env: usize) -> Result<(Vec<String>, usize), String> {
+    let (mut out, mut to_push) = (Vec::new(), 0);
     if !repo {
         out.push("everything, because it is not in Git".into());
-        return Ok(out);
+        return Ok((out, 0));
     }
     if git(host, top, &["remote"])?.trim().is_empty() {
         out.push("all commits, because the repository has no remote".into());
     } else {
         // Commits made without a branch are only there. A new repository has no HEAD yet.
         let head: &[&str] = if git(host, top, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() { &["HEAD"] } else { &[] };
-        let n = git(host, top, &["rev-list", "--count", "--branches"].iter().chain(head).chain(&["--not", "--remotes"]).copied().collect::<Vec<_>>())?.trim().parse().map_err(|_| "Git did not say what is not pushed")?;
-        out.extend(count(n, "commit not pushed", "commits not pushed"));
+        to_push = git(host, top, &["rev-list", "--count", "--branches"].iter().chain(head).chain(&["--not", "--remotes"]).copied().collect::<Vec<_>>())?.trim().parse().map_err(|_| "Git did not say what is not pushed")?;
+        out.extend(count(to_push, "commit not pushed", "commits not pushed"));
     }
     out.extend(count(git(host, top, &["stash", "list", "--format=%H"])?.lines().count(), "stash", "stashes"));
     out.extend(count(git(host, top, &["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])?.lines().count(), "file not committed", "files not committed"));
     out.extend(count(env, "file with variables, such as .env", "files with variables, such as .env"));
-    Ok(out)
+    Ok((out, to_push))
 }
 
-fn find(r: &Registry, id: &str) -> Result<Project, String> {
+pub(crate) fn find(r: &Registry, id: &str) -> Result<Project, String> {
     r.get(id).cloned().ok_or(format!("no project `{id}`"))
 }
 
@@ -185,43 +197,59 @@ pub fn look(hosts: &Hosts, store: &dyn Store, id: &str, wish: &Wish, to: Option<
     }
     seen(host.as_ref(), &p, wish, to, cancel)
 }
-fn seen(host: &dyn Host, p: &Project, wish: &Wish, to: Option<&str>, cancel: &Cancel) -> Result<Look, String> {
+pub(crate) fn seen(host: &dyn Host, p: &Project, wish: &Wish, to: Option<&str>, cancel: &Cancel) -> Result<Look, String> {
     let (folder, inside, repo) = root(host, p, wish.whole)?;
     let (left_out, left_kb) = tidy::spare(host, &Project { path: folder.clone(), ..p.clone() }, repo)?;
     let w: Weight = pack(host, &Pack::Weigh { folder: folder.clone(), leave: left_out.clone() }, cancel)?;
     if let Some(l) = w.out.iter().find(|l| l.starts_with(".git/")) {
         return Err(format!("a part of its Git folder is somewhere else, and would be missing: {l}"));
     }
-    let only_here = only_here(host, &folder, repo, w.env.len())?;
-    let mut warnings = Vec::new();
+    let (only_here, to_push) = only_here(host, &folder, repo, w.env.len())?;
+    let (mut warnings, mut blocks) = (Vec::new(), Vec::new());
     if !w.odd.is_empty() {
-        warnings.push(format!("Not in it, because a file cannot hold them: {}", w.odd.join(", ")));
+        blocks.push(format!("Not in it, because a file cannot hold them: {}", w.odd.join(", ")));
     }
     if !w.out.is_empty() {
         warnings.push(format!("Not in it, because these links lead out of the project: {}", few(&w.out)));
     }
     if !w.apart.is_empty() {
-        warnings.push(format!("The commits of these repositories in it are in another folder, and not saved: {}", few(&w.apart)));
+        blocks.push(format!("The commits of these repositories in it are in another folder, and not saved: {}", few(&w.apart)));
     }
     let trees = format!("{folder}/.git/worktrees");
     if repo && host.is_dir(&trees)? && !ask::<Vec<String>>(host, &Files::Names { path: trees })?.is_empty() {
-        warnings.push("Other working folders of this repository, made with `git worktree`, are not in it, nor what is not committed there".into());
+        blocks.push("Other working folders of this repository, made with `git worktree`, are not in it, nor what is not committed there".into());
     }
     let names: Vec<String> = ask(host, &Files::Names { path: folder.clone() })?;
     if names.iter().any(|n| ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"].contains(&n.as_str())) {
         warnings.push("Databases and other data in Docker are not in it".into());
     }
-    if let Some(cloud) = to.and_then(cloud).filter(|_| wish.env && !(w.env.is_empty() && p.env.is_empty())) {
-        warnings.push(format!("{cloud} would upload it with the variables, which are often passwords"));
+    if let Some(cloud) = to.and_then(cloud) {
+        if wish.env && !(w.env.is_empty() && p.env.is_empty()) {
+            warnings.push(format!("{cloud} would upload it with the variables, which are often passwords"));
+        }
+        warnings.push(format!("{cloud} keeps folders the same everywhere: deleted on one computer, the backup is gone on all of them"));
+    }
+    if let Some(to) = to && in_distro(host, &p.host, to) {
+        warnings.push("The backup would be inside WSL, and is gone when that WSL distro is removed".into());
     }
     if let Some(to) = to && same_disk(host, &p.host, &folder, to) {
-        warnings.push("The backup would be on the same disk as the project, so it is no help when that disk fails".into());
+        warnings.push("The backup would be on the same disk as the project, so it is lost with it when that disk fails. An external drive or a second copy elsewhere is safer".into());
     }
-    Ok(Look { around: None, folder, inside, files: w.files, bytes: w.bytes, env: w.env, vars: p.env.keys().cloned().collect(), left_out, left_kb, only_here, warnings })
+    warnings.splice(0..0, blocks.iter().cloned());
+    // A backup has them, but deleting them here would delete them where they are.
+    if !w.mounts.is_empty() {
+        blocks.push(format!("These folders in it are really somewhere else, and would be emptied there. Unmount them first: {}", few(&w.mounts)));
+    }
+    Ok(Look { site: None, blocks, outside: w.out, around: None, folder, inside, files: w.files, bytes: w.bytes, env: w.env, vars: p.env.keys().cloned().collect(), left_out, left_kb, only_here, to_push, warnings })
 }
 fn few(all: &[String]) -> String {
     let more = if all.len() > 5 { format!(" and {} more", all.len() - 5) } else { String::new() };
     format!("{}{more}", all[..all.len().min(5)].join(", "))
+}
+/// Whether a folder is among the files of a WSL distro, and not on a disk of Windows.
+fn in_distro(host: &dyn Host, id: &HostId, to: &str) -> bool {
+    let wsl = matches!(id, HostId::Wsl(_)) || !host.windows() && std::env::var_os("WSL_DISTRO_NAME").is_some();
+    wsl && place(host, id, to).is_ok_and(|to| !to.starts_with("/mnt/"))
 }
 /// False when that cannot be told.
 fn same_disk(host: &dyn Host, id: &HostId, folder: &str, to: &str) -> bool {
@@ -285,14 +313,22 @@ fn made(hosts: &Hosts, store: &dyn Store, r: &Registry, p: &Project, wish: &Wish
     let host = hosts.get(&p.host)?;
     let host = host.as_ref();
     let (folder, _, _) = root(host, p, wish.whole)?;
-    // Nothing is updated meanwhile, also not by a project in the same folder.
+    let _locks = hold(store, r, &p.host, &folder)?;
+    save(host, store, p, wish, to, cancel)
+}
+/// Nothing is updated or started meanwhile, also not by a project in the same folder.
+pub(crate) fn hold(store: &dyn Store, r: &Registry, at: &HostId, folder: &str) -> Result<Vec<Lock>, String> {
     let mut locks = Vec::new();
-    for o in r.projects.iter().filter(|o| o.host == p.host && overlap(&p.host, &o.path, &folder)) {
+    for o in r.projects.iter().filter(|o| o.host == *at && overlap(at, &o.path, folder)) {
         locks.push(store.lock_patches(&o.id)?.ok_or(format!("the packages of {} are being changed right now", o.name))?);
         if store.load_patches(&o.id)?.first().is_some_and(|l| matches!(l.stage, Stage::Begun | Stage::Applied | Stage::Interrupted)) {
             return Err(format!("an update of {} waits to be finished. Commit it or undo it first", o.name));
         }
     }
+    Ok(locks)
+}
+/// The caller holds the locks.
+pub(crate) fn save(host: &dyn Host, store: &dyn Store, p: &Project, wish: &Wish, to: &str, cancel: &Cancel) -> Result<Saved, String> {
     let dir = place(host, &p.host, to)?;
     let l = seen(host, p, wish, None, cancel)?;
     let mut leave = l.left_out.clone();
@@ -307,20 +343,21 @@ fn made(hosts: &Hosts, store: &dyn Store, r: &Registry, p: &Project, wish: &Wish
     let now = now_ms();
     let about = About {
         format: FORMAT, made_ms: now, uanops: crate::VERSION.into(), system: if host.windows() { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" }.into(),
-        inside: l.inside, files: l.files - if wish.env { 0 } else { l.env.len() as u64 }, bytes: l.bytes, env: wish.env, left_out: l.left_out, programs, project, updates: store.load_patches(&p.id)?,
+        inside: l.inside, files: l.files - if wish.env { 0 } else { l.env.len() as u64 }, bytes: l.bytes, env: wish.env, any_env: Some(!l.env.is_empty() || !l.vars.is_empty()), left_out: l.left_out, programs, project, updates: store.load_patches(&p.id)?,
     };
     let (left_out, warnings) = (about.left_out.clone(), l.warnings);
     let texts = vec![("README.txt".to_string(), readme(&about)), ("about.json".into(), serde_json::to_string_pretty(&about).map_err(|e| e.to_string())?)];
     let stamp = stamp(now, wake::offset_ms());
     let slash = if host.windows() { '\\' } else { '/' };
     let file = format!("{}{slash}{}-{stamp}.{}", dir.trim_end_matches(['/', '\\']), p.id, if wish.zip { "zip" } else { "tar.gz" });
-    let made = pack(host, &Pack::Make { folder, leave, about: texts, to: file.clone() }, cancel)?;
-    Ok(Saved { file, made, left_out, warnings })
+    let made = pack(host, &Pack::Make { folder: l.folder, leave, about: texts, to: file.clone() }, cancel)?;
+    Ok(Saved { file, made, made_ms: now, left_out, warnings })
 }
 #[derive(Clone, Debug)]
 pub struct Saved {
     pub file: String,
     pub made: Made,
+    pub made_ms: u64,
     pub left_out: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -333,7 +370,7 @@ fn stamp(ms: u64, offset_ms: i64) -> String {
 fn readme(a: &About) -> String {
     let left = if a.left_out.is_empty() { "Nothing was left out.".into() } else { format!("Left out, because they can be made again:\n{}", a.left_out.iter().map(|f| format!("  {f}\n")).collect::<String>()) };
     format!("A backup of {}, made by UanOps {}.\n\nThe folder `project` holds its files as they were, with all of Git.\n`uanops-backup` holds what UanOps knows about it, and the checksum of every file.\n\n{}\n\n{left}\nTo restore it, use `uanops projects restore <this file> <new folder>`, or unpack it with any\nprogram that opens such files. Install its packages again before you start it.\n",
-        a.project.name, a.uanops, if a.env { "Files such as .env are in it, and often hold passwords. Keep this backup where only you can read it." } else { "Files such as .env that were in the project are not in it." })
+        a.project.name, a.uanops, if a.any_env == Some(false) { "The project had no files such as .env." } else if a.env { "Files such as .env are in it, and often hold passwords. Keep this backup where only you can read it." } else { "Files such as .env that were in the project are not in it." })
 }
 
 /// Removes what this backup left out, and returns how much that freed. For when the project is put aside for a while.
@@ -486,6 +523,8 @@ pub fn list(store: &dyn Store, u: &Unlisted) -> Result<(String, u16), String> {
     // Also when there are none: a project that was removed can have had this id, and left its own.
     store.save_patches(&id, &updates)?;
     note(store, Area::Projects, Some(&id), How::Done, &format!("Restored {}", old.name), &u.path());
+    // It is among the projects again. The file stays where it is. If this fails, there is only a line too many.
+    let _ = store.change_archives(&mut |all| { all.retain(|a| a.id != old.id || a.made_ms != u.about.made_ms || a.going.is_some()); Ok(()) });
     Ok((id, port))
 }
 
@@ -495,33 +534,33 @@ pub fn as_json(u: &Unlisted) -> serde_json::Value {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::host::LocalHost;
     use crate::store::JsonStore;
     use std::path::PathBuf;
 
-    struct Bench { dir: PathBuf, store: JsonStore, hosts: Hosts }
+    pub(crate) struct Bench { pub dir: PathBuf, pub store: JsonStore, pub hosts: Hosts }
     impl Bench {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("uanops-backup-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self { store: JsonStore::new(dir.join("data")), hosts: Hosts::new(None), dir }
         }
-        fn at(&self, p: &str) -> String { self.dir.join(p).display().to_string() }
-        fn put(&self, p: &str, text: &str) {
+        pub fn at(&self, p: &str) -> String { self.dir.join(p).display().to_string() }
+        pub fn put(&self, p: &str, text: &str) {
             let p = self.dir.join(p);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         }
-        fn git(&self, at: &str, argv: &[&str]) -> String {
+        pub fn git(&self, at: &str, argv: &[&str]) -> String {
             let all = [&["git", "-c", "user.name=Me", "-c", "user.email=me@example.com"], argv].concat();
             let o = LocalHost::new().run(&Run::new(all).cwd(self.at(at)), &Cancel::default()).unwrap();
             assert!(o.ok(), "{argv:?} {}", o.stderr);
             o.stdout
         }
-        fn add(&self, name: &str, path: &str, port: u16) -> String {
+        pub fn add(&self, name: &str, path: &str, port: u16) -> String {
             add::add(&self.store, &New { path: self.at(path), name: name.into(), category: "Sites".into(), port: port.to_string(), dev: "npm run dev".into(), ..New::default() }).unwrap()
         }
     }
@@ -550,11 +589,17 @@ mod tests {
         let l = look(&b.hosts, &b.store, &id, &all(), Some("/home/me/OneDrive/x"), &c).unwrap();
         assert_eq!(l.left_out, [".next", "node_modules"]);
         assert_eq!(l.only_here, ["all commits, because the repository has no remote", "1 stash", "1 file not committed", "1 file with variables, such as .env"]);
+        // Nowhere to push to, so there is nothing to suggest.
+        assert_eq!(l.to_push, 0);
         assert!(l.warnings.iter().any(|w| w.starts_with("OneDrive")) && l.left_kb >= 4096, "{l:?}");
 
         let Saved { file, .. } = make(&b.hosts, &b.store, &id, &all(), &b.at("safe"), &c).unwrap();
         let u = unpack(&b.hosts, &b.store, &HostId::Local, &file, &b.at("again"), &c).unwrap();
-        assert!(u.starts.is_empty() && u.links.is_empty(), "{u:?}");
+        assert!(u.starts.is_empty() && u.links.is_empty() && u.about.any_env == Some(true), "{u:?}");
+        // One made before that was said can still be read.
+        let mut old = json!(u.about);
+        old.as_object_mut().unwrap().remove("any_env");
+        assert_eq!(serde_json::from_value::<About>(old).unwrap().any_env, None);
         let (new, port) = list(&b.store, &u).unwrap();
         assert_ne!((new.as_str(), port), (id.as_str(), 4100));
         assert_eq!(std::fs::read_to_string(b.dir.join("again/.env.local")).unwrap(), "KEY=secret");
@@ -631,7 +676,7 @@ mod tests {
             Ok(())
         }).unwrap();
         // The settings above make Git itself useless in this folder, so the file is made without them being asked.
-        let about = About { format: 1, made_ms: 1, uanops: "1".into(), system: "linux".into(), inside: String::new(), files: 0, bytes: 0, env: true, left_out: vec![], programs: vec![], project: find(&b.store.load_registry().unwrap(), &id).unwrap(), updates: vec![] };
+        let about = About { format: 1, made_ms: 1, uanops: "1".into(), system: "linux".into(), inside: String::new(), files: 0, bytes: 0, env: true, any_env: None, left_out: vec![], programs: vec![], project: find(&b.store.load_registry().unwrap(), &id).unwrap(), updates: vec![] };
         let file = b.at("f.zip");
         let _: Made = pack(&LocalHost::new(), &Pack::Make { folder: b.at("shop"), leave: vec![], about: vec![("about.json".into(), json!(about).to_string())], to: file.clone() }, &c).unwrap();
         let u = unpack(&b.hosts, &b.store, &HostId::Local, &file, &b.at("again"), &c).unwrap();
@@ -668,11 +713,15 @@ mod tests {
         b.git("shop", &["commit", "-q", "--allow-empty", "-m", "two"]);
         let id = b.add("Shop", "shop", 4100);
         let l = look(&b.hosts, &b.store, &id, &all(), None, &c).unwrap();
-        assert!(l.only_here.contains(&"1 commit not pushed".to_string()), "{l:?}");
+        assert!(l.only_here.contains(&"1 commit not pushed".to_string()) && l.to_push == 1, "{l:?}");
         for w in ["lead out of the project: uploads -> ../elsewhere", "are in another folder, and not saved: part", "Other working folders of this repository"] {
             assert!(l.warnings.iter().any(|x| x.contains(w)), "{w}: {l:?}");
         }
-        assert_eq!(make(&b.hosts, &b.store, &id, &all(), &b.at("safe"), &c).unwrap().warnings, l.warnings);
+        let saved = make(&b.hosts, &b.store, &id, &all(), &b.at("safe"), &c).unwrap();
+        assert_eq!(saved.warnings, l.warnings);
+        // It has no variables, which is something else than leaving them out.
+        let about = read(&LocalHost::new(), &saved.file).unwrap();
+        assert!(about.any_env == Some(false) && readme(&about).contains("had no files such as .env"));
     }
 
     #[test]

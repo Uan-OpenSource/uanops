@@ -1,5 +1,6 @@
 """What a person does with UanOps. Each journey checks the result outside the window too: files, Git, ports, processes."""
-import hashlib, json, os, shutil, signal, subprocess, tarfile, time, zipfile
+import fcntl, hashlib, json, os, shutil, signal, subprocess, tarfile, time, zipfile
+from urllib.parse import unquote
 
 from ui import free_port, web, windows_path
 
@@ -450,10 +451,22 @@ def git(r):
     # Push.
     a.tap('refresh')
     a.see('2 commits to push')
+    # A backup suggests it too, and leads there.
+    a.tap('tab-0')
+    a.tap('back-up')
+    a.see('Push them first')
+    r.check('a backup can go on without a push', a.can('backup-go'))
+    a.picture('push-first')
+    a.tap('backup-push')
     a.tap('push')
     at = lambda: r.git(remote, 'rev-parse', 'main')
     r.until('the remote has the commits', lambda: at() == head())
     a.see('Nothing to push')
+    a.tap('tab-0')
+    a.see('All commits are pushed')
+    r.check('after that a backup no longer suggests it', a.can('backup-go') and not a.has('backup-push'))
+    a.tap('backup-cancel')
+    a.tap('tab-2')
 
     # Gitleaks holds a push back. One that takes "hunter" for a secret stands in for it, so nothing is downloaded.
     leaks(r, a, d, at)
@@ -611,6 +624,19 @@ def broken_update(r):
     a.picture('not-installed')
     r.check('a failed install leaves everything as it was', all_of(d) == before)
     r.check('and nothing waits', not a.has('undo-update'))
+
+    # The registry wants a login, and the variable it is read from is not set.
+    npm.broken.clear()
+    npm.refused.add('/kelp/-/kelp-1.1.0.tgz')
+    (d / '.npmrc').write_text(f'//{npm.url.split("//")[1]}/:_authToken=${{REEF_TOKEN}}\n')
+    r.git(d, 'add', '.npmrc')
+    r.git(d, 'commit', '-qm', 'Login')
+    before = all_of(d)
+    choose(a, 'kelp')
+    a.tap('update')
+    a.see('REEF_TOKEN, which .npmrc asks for, is not set', 90)
+    a.picture('refused')
+    r.check('nothing is changed by that either', all_of(d) == before and not a.has('undo-update'))
 
 
 def scripts(r):
@@ -956,10 +982,266 @@ SET_HERE = 'limpet-Set-In-UanOps-55'
 
 FAKE_CVE_LITE = r"""#!/bin/sh
 echo "$*" >> "$0.asked"
-if [ "$1" = advisories ]; then sleep 1; [ -e "$0.cut" ] && { echo 'Error: no space left' >&2; exit 1; }; echo db > "$4"; exit; fi
+if [ "$1" = advisories ]; then while [ -e "$0.hold" ]; do sleep .1; done; [ -e "$0.cut" ] && { echo 'Error: no space left' >&2; exit 1; }; echo db > "$4"; exit; fi
 case "$*" in *--sarif*) echo '{"runs":[]}' > a.sarif; exit 1;; esac
 echo '{"complete":true,"findings":[]}' > cve-lite-scan-1.json
 """
+
+
+def needed(r):
+    """Each override is left out on a copy. One keeps a vulnerability out, the other goes when the person ticks it."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    about = json.loads((d / 'package.json').read_text())
+    about |= {'dependencies': {'shoal': '1.0.0'}, 'overrides': {'gull': '1.0.1', 'kelp': '1.0.0'}}
+    (d / 'package.json').write_text(json.dumps(about, indent=2) + '\n')
+    (d / 'package-lock.json').unlink()
+    r.sh('npm', 'install', '--no-audit', '--no-fund', cwd=d)
+    r.git(d, 'commit', '-qam', 'Overrides')
+    r.uanops('patches', 'scan', 'tidepool')
+    before = [(d / f).read_text() for f in ('package.json', 'package-lock.json')]
+    forced = lambda: json.loads((d / 'package.json').read_text()).get('overrides')
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-6')
+    r.check('nothing can be removed before it was tried', a.can('needed-check') and not a.can('needed-remove'))
+    where = a.still('needed-check'), a.still('needed-remove')
+    a.tap('needed-check')
+    r.until('the one that is not needed is found', lambda: a.has('spare-kelp'), 60)
+    a.see('gull 1.0.0 would come back: Steals chips')
+    a.see('A new lockfile would take kelp 1.1.0 instead of 1.0.0.')
+    r.check('the needed one cannot be ticked', not a.has('spare-gull'))
+    r.check('nothing is ticked by itself', not a.ticked('spare-kelp')[1] and not a.can('needed-remove'))
+    r.check('the buttons did not move', (a.still('needed-check'), a.still('needed-remove')) == where)
+    r.check('nothing in the project changed', [(d / f).read_text() for f in ('package.json', 'package-lock.json')] == before and r.git(d, 'status', '--porcelain') == '')
+    a.picture('answers')
+    a.tap('spare-kelp')
+    r.until('now it can be removed', lambda: a.can('needed-remove'))
+    a.tap('needed-remove')
+    r.until('only that one is gone', lambda: forced() == {'gull': '1.0.1'}, 60)
+    r.until('and the person decides', lambda: a.has('undo-update'), 60)
+    a.picture('removed')
+
+
+def new_tool(r):
+    """A version of a tool that is too new is shown, not hidden. Installing it early asks first and is checked for malware."""
+    npm = r.npm()
+    npm.times['cve-lite-cli', '1.99.0'] = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 7 * 3600))
+    r.shop('tidepool')
+    d = r.kept / 'tools/cve-lite'
+    d.mkdir(parents=True)
+    r.sh('npm', 'install', '--no-audit', '--no-fund', '--save-exact', 'cve-lite-cli@1.50.0', cwd=d)
+    installed = lambda: json.loads((d / 'node_modules/cve-lite-cli/package.json').read_text())['version']
+    # In place of Safe Chain's list of malware.
+    gate = r.kept / 'tools/safe-chain/node_modules'
+    malware = gate / '@aikidosec/safe-chain/src/scanning/malwareDatabase.js'
+    for f, text in {gate / '.bin/safe-chain': '#!/bin/sh\n', gate / '@aikidosec/safe-chain/package.json': '{"version": "99.0.0", "type": "module"}',
+                    malware: "export const openMalwareDatabase = async () => ({ isMalware: (n, v) => n === 'cve-lite-cli' && v === '1.99.0' })\n"}.items():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        f.chmod(0o755)
+    file = '/cve-lite-cli/-/cve-lite-cli-1.99.0.tgz'
+    a = r.open()
+    a.see('CVE Lite 1.99.0 is out')
+    a.see('Offered ' + time.strftime('%-d %b', time.localtime(time.time() + 41 * 3600)))
+    a.picture('dashboard')
+    a.tap('nav-7')
+    a.see('1.99.0 is out, offered from')
+    r.check('it does not say that all is up to date', not a.shows('They are up to date'))
+    r.check('it is not offered like an old one', a.has('early-cve-lite') and not a.has('update-cve-lite'))
+    where = a.still('early-cve-lite')
+    a.tap('early-cve-lite')
+    a.see('1.99.0 came out 7h ago. Bad versions are usually found within two days.')
+    r.check('the button keeps its place', a.still('early-cve-lite') == where, (where, a.place('early-cve-lite')))
+    r.check('the first press installs nothing', installed() == '1.50.0' and file not in npm.asked)
+    a.picture('asks')
+    a.tap('early-cve-lite')
+    a.see('known malware: cve-lite-cli@1.99.0', 60)
+    r.check('malware is refused before it is downloaded', installed() == '1.50.0' and file not in npm.asked)
+
+    # Clean, but this registry cannot say who published it.
+    malware.write_text('export const openMalwareDatabase = async () => ({ isMalware: () => false })\n')
+    def update(*more):
+        done = subprocess.run([str(r.binary), 'tools', 'update', 'cve-lite', *r.at, *more], cwd=r.data.parent, env=r.env, capture_output=True, text=True, timeout=60)
+        return done.stdout + done.stderr
+    said = update()
+    r.check('the command does not install it unasked', '--now' in said and installed() == '1.50.0', said)
+    said = update('--now')
+    r.check('what npm cannot confirm is put back', 'could not confirm who published' in said and 'The old version is back' in said and installed() == '1.50.0', said)
+
+
+def alarms(r):
+    """A finding about an override that is false is marked with a reason, counts again when things change, and can be reported."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    about = json.loads((d / 'package.json').read_text())
+    force = lambda key: ((d / 'package.json').write_text(json.dumps(about | {'overrides': {key: '2.4.0'}}, indent=2) + '\n'), r.git(d, 'commit', '-qam', 'Override'))
+    force('kelp@^2')
+    # In place of CVE Lite, which complains of the kelp 1.0.0 that the override is not about.
+    bin = r.kept / 'tools/cve-lite/node_modules/.bin/cve-lite'
+    bin.parent.mkdir(parents=True)
+    said = r.kept / 'findings.json'
+    def finds(key):
+        said.write_text(json.dumps({'complete': True, 'findings': [], 'overrideFindings': [{'ruleId': 'OA008', 'severity': 'critical', 'package': {'name': 'kelp'}, 'location': {'file': 'package.json', 'jsonPath': f'/overrides/{key}'},
+            'message': 'Override floor not applied - vulnerable copy still on disk', 'details': 'kelp is pinned to 2.4.0 but 1 installed copy at 1.0.0 is below the floor.', 'references': []}]}))
+    finds('kelp@^2')
+    bin.write_text(f'#!/bin/sh\ncp "{said}" cve-lite-scan-1.json\n')
+    bin.chmod(0o755)
+    # In place of a browser.
+    for name in ('xdg-open', 'explorer.exe'):
+        shown = r.home / 'bin' / name
+        shown.parent.mkdir(exist_ok=True)
+        shown.write_text(f'#!/bin/sh\necho "$1" > "{r.home}/shown"\n')
+        shown.chmod(0o755)
+    r.env['PATH'] = f'{r.home}/bin:{r.env["PATH"]}'
+    r.uanops('patches', 'scan', 'tidepool')
+    marks = lambda: next(p for p in r.registry() if p['id'] == 'tidepool').get('false_alarms', [])
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-6')
+    a.tap('rule OA008')
+    a.see('This looks like a false alarm')
+    r.check('nothing is marked by itself', marks() == [])
+    a.tap('false-OA008 kelp@^2')
+    a.tap('alarm-reason')
+    a.type('Only about kelp 2')
+    a.picture('why')
+    a.tap('alarm-save')
+    r.until('the mark is kept with its reason', lambda: [(m['rule'], m['key'], m['reason']) for m in marks()] == [('OA008', 'kelp@^2', 'Only about kelp 2')])
+    a.see('False alarms')
+    r.until('it is no longer in the list', lambda: not a.has('rule OA008'))
+    a.picture('marked')
+    # The Windows program opens the browser of whoever runs this, so it is not pressed there.
+    if not r.distro:
+        a.tap('report-OA008 kelp@^2')
+        r.until('the report opens as a new issue', lambda: (r.home / 'shown').exists() and (r.home / 'shown').read_text().strip().startswith('https://github.com/OWASP/cve-lite-cli/issues/new?title=OA008'))
+        text = unquote((r.home / 'shown').read_text())
+        r.check('with the evidence and the reason', all(x in text for x in ('kelp@^2', '2.4.0', '1.0.0', 'Only about kelp 2')))
+        r.check('and nothing about the project', 'tidepool' not in text and str(d) not in text)
+    a.tap('real-OA008 kelp@^2')
+    r.until('it counts again when the person says so', lambda: marks() == [] and a.has('rule OA008'))
+
+    # Marked once more. Then the override itself changes.
+    if not a.has('false-OA008 kelp@^2'):
+        a.tap('rule OA008')
+    a.tap('false-OA008 kelp@^2')
+    a.tap('alarm-save')
+    r.until('marked again', lambda: len(marks()) == 1 and not a.has('rule OA008'))
+    force('kelp@>=1')
+    finds('kelp@>=1')
+    a.tap('scan-one')
+    r.until('it counts again when the override changes', lambda: a.has('rule OA008'), 60)
+    if not a.has('false-OA008 kelp@>=1'):
+        a.tap('rule OA008')
+    a.see('kelp@>=1 is forced to 2.4.0')
+    r.check('and is not called false, because now it is not', not a.shows('This looks like a false alarm'))
+
+
+def stand_in_gate(r):
+    """In place of Safe Chain: which versions are too new stands in the file this returns, and the wait is five hours from now."""
+    tool = r.kept / 'tools/safe-chain/node_modules'
+    src, waiting = tool / '@aikidosec/safe-chain/src', r.kept / 'too-new'
+    for f, text in {'.bin/safe-chain': '#!/bin/sh\n', **{f'.bin/aikido-{m}': f'#!/bin/sh\nexec {m} "$@"\n' for m in ('npm', 'pnpm', 'yarn')}, '@aikidosec/safe-chain/package.json': '{"version": "1.0.0", "type": "module"}',
+                    '@aikidosec/safe-chain/src/scanning/malwareDatabase.js': 'export const openMalwareDatabase = async () => ({ isMalware: () => false })\n',
+                    '@aikidosec/safe-chain/src/config/settings.js': "export const getMinimumPackageAgeHours = () => (Date.now() - Date.parse('2020-01-01T00:00:00.000Z')) / 3600000 + 5\n",
+                    '@aikidosec/safe-chain/src/registryProxy/interceptors/minimumPackageAgeChecker.js': f"""import fs from 'node:fs'
+const young = fs.readFileSync({json.dumps(str(waiting))}, 'utf8').split('\\n')
+export const openMinimumPackageAgeChecker = async () => ({{ isPackageExempt: () => false, isTooNewByReleaseDate: (n, v) => young.includes(n + '@' + v), isTooNewByFeed: () => false }})
+"""}.items():
+        (tool / f).parent.mkdir(parents=True, exist_ok=True)
+        (tool / f).write_text(text)
+        (tool / f).chmod(0o755)
+    return waiting
+
+
+def held(r):
+    """New versions that Safe Chain holds back are marked before anyone tries them, and offered once they are old enough."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    lock = (d / 'package-lock.json').read_bytes()
+    waiting = stand_in_gate(r)
+    waiting.write_text('gull@1.0.1\nkelp@1.1.0\n')
+    r.uanops('patches', 'scan', 'tidepool')
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-3')
+    r.until('without Safe Chain both can be chosen', lambda: a.has('tick-gull') and a.has('tick-kelp') and not a.shows('Too new to install yet'))
+
+    # Turning it on is enough: the open window finds out by itself, without a scan.
+    r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'on')
+    r.until('the window says so by itself', lambda: a.shows('Too new to install yet'), 60)
+    r.uanops('patches', 'scan', 'tidepool')
+    said = r.uanops('patches', 'list', 'tidepool')
+    r.check('the command names both, with when to try again', said.count('is too new. Try again in 5 hours') == 2, said)
+    r.check('it says for how long', sum('Try again in 5 hours' in t for t in a.texts()) == 2, a.texts())
+    r.check('neither can be ticked, nor all at once', not any(a.has(k) for k in ('tick-gull', 'tick-kelp', 'every-update')))
+    r.check('and there is nothing to update', not a.can('update'))
+    a.picture('too-new')
+
+    waiting.write_text('kelp@1.1.0\n')
+    a.tap('scan-one')
+    r.until('what is old enough by now is offered', lambda: a.has('tick-gull') and a.ticked('tick-gull')[1])
+    r.check('the other still waits', a.shows('Too new to install yet') and not a.has('tick-kelp'))
+    r.check('looking changed nothing in the project', (d / 'package-lock.json').read_bytes() == lock and r.git(d, 'status', '--porcelain') == '')
+
+    # Off everywhere at once, from Settings.
+    gated = lambda: ['safe-chain' in p.get('gates', []) for p in r.registry()]
+    a.tap('nav-7')
+    r.until('it is on everywhere, so it can only be turned off', lambda: a.can('none-safe-chain') and not a.can('all-safe-chain'))
+    places = lambda: (a.place('all-safe-chain'), a.place('none-safe-chain'))
+    before = places()
+    a.tap('none-safe-chain')
+    a.see('This turns it off in 1 project.')
+    r.check('it asks first', gated() == [True])
+    r.check('no button moved', places() == before, (before, places()))
+    a.picture('off-for-all')
+    a.tap('none-safe-chain')
+    r.until('it is off', lambda: gated() == [False])
+    r.until('now it can only be turned on', lambda: a.can('all-safe-chain') and not a.can('none-safe-chain'))
+    r.check('still no button moved', places() == before, (before, places()))
+    a.find('tidepool')
+    a.tap('tab-3')
+    r.until('nothing waits any more, without a scan', lambda: a.has('tick-kelp') and not a.shows('Too new to install yet'))
+
+
+def held_override(r):
+    """Fixing overrides leaves alone what fits already, and never asks for a version that Safe Chain still holds back."""
+    npm = r.npm()
+    d, port = r.shop('tidepool')
+    about = json.loads((d / 'package.json').read_text()) | {'dependencies': {'shoal': '1.0.0', 'shore': '1.0.0'}}
+    for kelp in ('1.0.0', '>=1.0.0'):
+        (d / 'package.json').write_text(json.dumps(about | {'overrides': {'kelp': kelp, 'dune': '>=1.0.0', 'cove': '>=1.0.0'}}, indent=2) + '\n')
+        r.sh('npm', 'install', '--no-audit', '--no-fund', cwd=d)
+    r.git(d, 'commit', '-qam', 'Overrides')
+    locked = lambda: {k: v['version'] for k in ('kelp', 'dune', 'cove') if (v := json.loads((d / 'package-lock.json').read_text())['packages'].get(f'node_modules/{k}'))}
+    forced = lambda: json.loads((d / 'package.json').read_text())['overrides']
+    r.check('it begins as meant', locked() == {'kelp': '1.0.0', 'dune': '2.0.0', 'cove': '2.0.0'}, locked())
+    stand_in_gate(r).write_text('kelp@1.1.0\ndune@1.2.0\ncove@1.0.0\n')
+    # In place of CVE Lite, which finds that an override lets in a new major version.
+    bin = r.kept / 'tools/cve-lite/node_modules/.bin/cve-lite'
+    bin.parent.mkdir(parents=True)
+    bin.write_text("""#!/usr/bin/env node
+const fs = require('fs'), [what, path] = process.argv.slice(2)
+const all = Object.entries(JSON.parse(fs.readFileSync((what === 'overrides' ? path : %s) + '/package.json')).overrides).filter(([, to]) => !to.includes('<'))
+const findings = all.map(([name]) => ({ ruleId: 'OA011', severity: 'medium', package: { name }, location: { file: 'package.json', jsonPath: '/overrides/' + name }, message: 'Override lets in a new major version', details: 'Lower the override to stay within major 1, or accept it.', references: [] }))
+if (what === 'overrides') console.log(JSON.stringify({ findings }))
+else fs.writeFileSync('cve-lite-scan-1.json', JSON.stringify({ complete: true, findings: [], overrideFindings: findings }))
+""" % json.dumps(str(d)))
+    bin.chmod(0o755)
+    r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'on')
+    r.uanops('patches', 'scan', 'tidepool')
+    npm.asked.clear()
+    a = r.open()
+    a.find('tidepool')
+    a.tap('tab-6')
+    a.see('UanOps can fix 3')
+    a.tap('fix-overrides')
+    r.until('it is done and the person decides', lambda: a.has('undo-update'), 90)
+    a.picture('fixed')
+    r.check('only what did not fit any more has moved, to a version that is old enough', locked() == {'kelp': '1.0.0', 'dune': '1.1.0', 'cove': '2.0.0'}, locked())
+    r.check('the ranges are there, and the one that has to wait is as it was', forced() == {'kelp': '>=1.0.0 <2', 'dune': '>=1.0.0 <2', 'cove': '>=1.0.0'}, forced())
+    r.check('nothing too new was asked for', not [x for x in npm.asked if x.endswith(('kelp-1.1.0.tgz', 'dune-1.2.0.tgz', 'cove-1.0.0.tgz'))], npm.asked)
+    r.check('it says what waits, and for how long', a.shows('Left out: 1.0.0 is too new') and a.shows('Try again in 5 hours') and a.shows('1.2.0 is too new'), a.texts())
 
 
 def tools(r):
@@ -986,9 +1268,13 @@ def tools(r):
     r.check('nothing was downloaded by itself', not base.exists())
     wide = lambda: a.place('base-update')[::2]
     place = wide()
+    # The download takes until the test has seen it.
+    hold = bin.parent / 'cve-lite.hold'
+    hold.write_text('')
     a.tap('base-update')
     a.see('Downloading it')
     r.check('not twice at once', not a.can('base-update'))
+    hold.unlink()
     a.see('Updated just now')
     r.check('the button kept its place', wide() == place)
     r.check('and is on this machine', (base / 'advisories.db').read_text() == 'db\n')
@@ -1013,7 +1299,10 @@ def tools(r):
     a.tap('nav-7')
     (bin.parent / 'cve-lite.cut').write_text('')
     r.until('nothing else is running', lambda: a.can('base-update'))
-    r.until('it can be updated', lambda: (a.tap('base-update'), a.shows('Downloading it'))[1])
+    hold.write_text('')
+    a.tap('base-update')
+    a.see('Downloading it')
+    hold.unlink()
     a.see('no space left')
     r.check('a failed update leaves the old one', (base / 'advisories.db').read_text() == 'db\n')
     a.tap('base-use')
@@ -1526,6 +1815,129 @@ def imports(r):
     r.check('the last stays out', ids() == ['tidepool', 'undertow'], ids())
 
 
+def in_place(r):
+    """A page is in its place at once. When its parts slid in from the page before it, a press on Add project could open a project."""
+    for name in ('tidepool', 'undertow'):
+        r.uanops('projects', 'add', r.project(name)[0], '--port', free_port(), *r.at)
+    a = r.open()
+    where = lambda: {e['key']: e['rect'] for e in a.all() if e.get('key') in ('add-project', 'details', 'title')}
+    for start in ('nav-2', 'nav-5', 'nav-7', 'tidepool'):
+        a.find(start) if start == 'tidepool' else a.tap(start)
+        # Whatever still moves there has come to rest.
+        time.sleep(1)
+        a.do('input', type='tap', key='nav-1')
+        seen, end = [], time.monotonic() + 1
+        while time.monotonic() < end:
+            if (now := where()).keys() >= {'add-project', 'details', 'title'}:
+                seen.append(now)
+        r.check(f'nothing slides on the way from {start} to Projects', len(seen) > 2 and all(s == seen[-1] for s in seen), (len(seen), seen[:1], seen[-1:]))
+
+
+def live_site(r):
+    """A finished project whose site is still online: it is not archived before the person says what becomes of the site, and one that stays online is watched."""
+    npm = r.npm()
+    r.shop('undertow')
+    d, port = r.shop('tidepool')
+    (d / '.gitignore').write_text('node_modules\n.vercel\n')
+    r.git(d, 'commit', '-qam', 'Ignore')
+    (d / '.vercel').mkdir()
+    (d / '.vercel/project.json').write_text(json.dumps({'projectId': 'prj_1', 'orgId': 'team_1', 'projectName': 'tidepool'}))
+    url, asked = r.folder / 'online.txt', r.folder / 'asked.txt'
+    url.write_text('https://tidepool.example')
+    tool = r.home / 'bin/vercel'
+    tool.parent.mkdir()
+    tool.write_text(f"""#!/bin/sh
+echo "$*" >> "{asked}"
+case "$*" in
+'teams list --json') echo '{{"teams": [{{"id": "team_1", "slug": "me"}}], "pagination": {{"next": null}}}}';;
+'project list --json --scope me') echo '{{"projects": [{{"id": "prj_1", "name": "tidepool", "latestProductionUrl": "'"$(cat "{url}")"'"}}], "pagination": {{"next": null}}}}';;
+'ls --json') echo '{{"deployments": []}}';;
+*) exit 1;; esac
+""")
+    tool.chmod(0o755)
+    r.env['PATH'] = f'{tool.parent}:' + r.env['PATH']
+    with open(r.home / '.profile', 'a') as f:
+        f.write(f'export PATH="{tool.parent}:$PATH"\n')
+    r.uanops('settings', 'set', 'vercel', 'on')
+    safe = r.folder / 'safe'
+
+    a = r.open()
+    a.find('tidepool')
+    a.tap('archive')
+    a.see('Its site is online')
+    r.check('it says where', a.shows('https://tidepool.example stays online'))
+    a.tap('backup-to')
+    a.type(str(safe))
+    a.press('Enter')
+    r.until('it has looked again', lambda: not a.shows('Looking again') and a.has('archive-keep'))
+    a.picture('online')
+    where = a.still('archive-go')
+    r.check('it does not go on without a choice', not a.can('archive-go'))
+    url.write_text('')
+    a.tap('archive-look')
+    a.see('Its site is not online')
+    url.write_text('https://tidepool.example')
+    a.tap('archive-go')
+    a.tap('archive-go')
+    a.see('Its site is online', 60)
+    r.check('one that went online meanwhile is noticed', d.exists() and len(r.registry()) == 2)
+    a.close()
+
+    a = r.open()
+    a.find('tidepool')
+    a.tap('archive')
+    a.see('Its site is online')
+    a.tap('backup-to')
+    a.type(str(safe))
+    a.press('Enter')
+    r.until('it has looked again', lambda: not a.shows('Looking again') and a.has('archive-keep'))
+    a.tap('archive-keep')
+    r.check('the choice moves no button', a.still('archive-go') == where)
+    a.tap('archive-go')
+    a.see('Really remove the folder?')
+    a.tap('archive-go')
+    a.see('is archived in', 60)
+    r.check('the folder is gone', not d.exists())
+    a.see('Online at https://tidepool.example')
+    a.see('gull 1.0.0 (high)', 30)
+    a.picture('watched')
+    entry, = json.loads(r.uanops('projects', 'archived', '--json'))
+    at, saved = entry['at_ms'], r.data / 'archives.json'
+    r.check('only names and versions are kept', set(entry['online']) == {'is', 'url', 'versions', 'blind', 'tried_ms', 'checked_ms', 'problem', 'found'}, entry['online'])
+    r.check('Vercel was only asked for lists', set(asked.read_text().splitlines()) <= {'teams list --json', 'project list --json --scope me', 'ls --json'}, asked.read_text())
+    a.tap('nav-0')
+    a.see('gull in tidepool, archived but online')
+    a.picture('dashboard')
+    a.close()
+
+    # A day later, with scans turned off, and something became known since.
+    now = json.loads(saved.read_text())
+    w = now['archives'][0]['online']
+    w['checked_ms'] = w['tried_ms'] = w['checked_ms'] - 25 * 3600_000
+    w['found'] = []
+    saved.write_text(json.dumps(now))
+    r.uanops('schedule', 'run')
+    entry, = json.loads(r.uanops('projects', 'archived', '--json'))
+    r.check('it is looked up daily', [k['package'] for k in entry['online']['found']] == ['gull'], entry['online'])
+    r.check('and that is news', 'in the archived tidepool that is online' in r.uanops('activity'), r.uanops('activity'))
+
+    # No answer is not a clean one.
+    npm.server.shutdown()
+    npm.server.server_close()
+    a = r.open()
+    a.tap('nav-1')
+    a.tap('filter-archived')
+    a.tap(f'archived-check-{at}')
+    a.see('and no answer since', 60)
+    r.check('what was known stays', a.shows('gull 1.0.0 (high)') and not a.shows('No known vulnerability'))
+    a.picture('no-answer')
+    a.tap(f'archived-down-{at}')
+    a.see('Really stop watching?')
+    a.tap(f'archived-down-{at}')
+    a.see('Not online, you said')
+    r.check('it is not watched any more', json.loads(r.uanops('projects', 'archived', '--json'))[0]['online']['is'] == 'no')
+
+
 def vercel(r):
     """A folder that is not linked to Vercel: UanOps says so, and links it. A stand-in answers for `vercel`."""
     d, port = r.project('tidepool')
@@ -1632,10 +2044,16 @@ def backup(r):
     r.check('and what it leaves out', a.shows('which can be made again: node_modules'))
     r.check('nothing is deleted unless I say so', a.ticked('backup-env')[1] and not a.ticked('backup-free')[1])
     a.picture('looked')
+    where = a.still('backup-go')
     a.tap('backup-go')
     a.see('Choose the folder for the backup first')
+    r.check('the button stays under the pointer when something is said', a.still('backup-go') == where, (where, a.still('backup-go')))
     a.tap('backup-to')
     a.type(str(safe))
+    a.press('Enter')
+    r.until('it looks at the folder', lambda: a.can('backup-go') and not a.shows('Choose the folder for the backup first') and (r.distro or a.shows('on the same disk as the project')))
+    r.check('and the button is where it was', a.still('backup-go') == where, (where, a.still('backup-go')))
+    a.picture('same-disk')
     a.tap('backup-go')
     a.see('Saved,', 40)
     a.picture('saved')
@@ -1664,12 +2082,14 @@ def backup(r):
 
     def look_at(file, to):
         a.tap('nav-1')
-        # What is beside the list slides in across the button.
-        a.still('details')
         a.tap('add-project')
         if r.distro:
             a.tap(f'at-{r.distro}')
         a.tap('restore')
+        where = a.still('restore-read')
+        a.tap('restore-read')
+        a.see('Choose the backup first')
+        r.check('Look at it stays where it is when something is missing', a.still('restore-read') == where, (where, a.still('restore-read')))
         a.tap('backup-file')
         a.type(str(file))
         a.tap('restore-read')
@@ -1741,6 +2161,131 @@ def backup(r):
     r.check('and leaves nothing', sorted(f.name for f in r.work.iterdir()) == ['again', 'full', 'odd', 'tidepool'], list(r.work.iterdir()))
 
 
+def archive(r):
+    """Put a finished project away and bring it back. What runs is refused, and one that was cut off can be settled."""
+    r.npm()
+    d, port = r.shop('tidepool')
+    (d / '.gitignore').write_text('node_modules\n.env\n')
+    r.git(d, 'commit', '-qam', 'Ignore')
+    (d / '.env').write_text('API_KEY=not-to-be-lost\n')
+    (d / 'idea.txt').write_text('not committed\n')
+    fill(d / 'node_modules/.cache')
+    # What a link among the installed packages leads to is somebody else's.
+    keep = r.folder / 'keep'
+    keep.mkdir()
+    (keep / 'mine.txt').write_text('mine\n')
+    (d / 'node_modules/linked').symlink_to(keep)
+    safe = r.folder / 'safe'
+    kept = lambda: {k: v for k, v in contents(d).items() if not k.startswith('node_modules/') and k != '.git/index'}
+    before = kept()
+    aside = d.with_name('tidepool.uanops-archiving')
+
+    a = r.open()
+    a.find('tidepool')
+    a.tap('start')
+    r.until('it runs', lambda: web(port))
+    a.see(f'Running on port {port}')
+    a.tap('archive')
+    a.see('It cannot be archived now')
+    r.check('not while it runs', a.shows('Stop it first') and not a.has('archive-go'))
+    a.picture('runs')
+    a.tap('stop')
+    r.until('it is stopped', lambda: web(port) is None)
+    a.see('Stopped, uses port')
+    # It looks again by itself after the stop.
+    a.see('with everything in it')
+    r.check('it names the folder and the variables', a.shows(str(d)) and a.shows('.env'))
+    a.tap('backup-to')
+    a.type(str(safe))
+    a.press('Enter')
+    r.until('it warns about the place', lambda: a.can('archive-offline') and not a.shows('Looking again') and (a.shows('inside WSL') or a.shows('on the same disk as the project')))
+    a.picture('looked')
+    where = a.still('archive-go')
+    r.check('not before it is said whether the site is online', a.shows('Is it online anywhere?') and not a.can('archive-go'))
+    a.tap('archive-offline')
+    r.check('the answer moves no button', a.still('archive-go') == where)
+    a.tap('archive-go')
+    a.see('Really remove the folder?')
+    r.check('it asks once more, in the same place', a.still('archive-go') == where and kept() == before and not safe.exists())
+    a.picture('sure')
+    a.tap('archive-go')
+    a.see('is archived in', 60)
+    a.picture('archived')
+    file, = safe.iterdir()
+    r.check('the folder is gone, under both names', not d.exists() and not aside.exists())
+    r.check('the project is not in the list', r.registry() == [])
+    r.check('the archive has every file', {k: v for k, v in in_backup(file).items() if k != '.git/index'} == before, sorted(set(before) ^ set(in_backup(file))))
+    r.check('what a link led to is still there', (keep / 'mine.txt').read_text() == 'mine\n')
+    entry, = json.loads(r.uanops('projects', 'archived', '--json'))
+    r.check('the command lists it too', entry['state'] == 'here' and entry['file'] == str(file), entry)
+
+    hidden = file.with_name('moved.tar.gz')
+    file.rename(hidden)
+    a.close()
+    a = r.open()
+    a.tap('show-archived')
+    a.see('The file is not there any more')
+    a.picture('gone')
+    hidden.rename(file)
+    a.tap(f'archive-restore-{entry["at_ms"]}')
+    a.see('by UanOps')
+    a.picture('restore')
+    a.tap('restore-go')
+    r.until('it is back', lambda: a.has('back-install'), 40)
+    r.check('every file is as it was', kept() == before, sorted(set(before) ^ set(kept())))
+    r.check('with its port', [p['port'] for p in r.registry()] == [port])
+    r.check('and it is not archived any more', json.loads(r.uanops('projects', 'archived', '--json')) == [] and file.exists())
+    a.close()
+
+    # As a crash leaves it, before the project was out of the list.
+    going = {**entry, 'going': 'aside'}
+    del going['state']
+    saved = r.data / 'archives.json'
+    def cut_off(step):
+        now = json.loads(saved.read_text())
+        now['archives'] = [{**going, 'going': step}]
+        saved.write_text(json.dumps(now))
+        d.rename(aside)
+    cut_off('aside')
+    # Something else holds the project for a moment, just when UanOps looks for the first time. A program on Windows does
+    # not see a lock from here.
+    with open(r.data / 'patches' / f'{entry["id"]}.lock', 'w') as lock:
+        if not r.distro:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        a = r.open()
+        if not r.distro:
+            time.sleep(3)
+            r.check('one that is worked on is not called cut off', not a.has('notice'))
+    a.see('was cut off')
+    r.check('nothing is done by itself', aside.exists() and not d.exists())
+    a.tap('nav-1')
+    a.tap('filter-archived')
+    a.see('Nothing was deleted')
+    a.picture('cut-off')
+    a.tap(f'archive-back-{entry["at_ms"]}')
+    r.until('the folder has its name back', lambda: d.exists() and not aside.exists())
+    r.check('with every file', kept() == before)
+    a.close()
+
+    # And after it.
+    cut_off('clearing')
+    registry = r.data / 'registry.json'
+    empty = json.loads(registry.read_text())
+    empty['projects'] = []
+    registry.write_text(json.dumps(empty))
+    a = r.open()
+    a.tap('show-archived')
+    finish = f'archive-finish-{entry["at_ms"]}'
+    a.tap(finish)
+    a.see('Really delete what is left?')
+    r.check('not before a second press', aside.exists())
+    a.tap(finish)
+    r.until('the rest is deleted', lambda: not aside.exists(), 40)
+    r.until('and it is simply archived', lambda: a.has(f'archive-restore-{entry["at_ms"]}'))
+    r.check('the archive is untouched', file.exists() and (keep / 'mine.txt').exists())
+    a.picture('finished')
+
+
 def search(r):
     """Who has a package or a vulnerability: by number, from the search box, as a command, and the update for what is ticked."""
     r.npm()
@@ -1796,6 +2341,6 @@ def search(r):
     a.picture('package')
 
 
-ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'backup': backup, 'secrets': secrets, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
+ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'in-place': in_place, 'bare': bare, 'run': run, 'crash': crash, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'backup': backup, 'archive': archive, 'live-site': live_site, 'secrets': secrets, 'held': held, 'held-override': held_override, 'alarms': alarms, 'needed': needed, 'new-tool': new_tool, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
 # Only with --windows.
 WINDOWS = {'wsl': wsl}

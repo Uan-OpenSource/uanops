@@ -11,6 +11,8 @@ use uanops_core::events::{Area, Event, told};
 use uanops_core::release::{self, Release};
 use uanops_core::settings::{self, Change, Settings};
 use uanops_core::browser::{self, Said};
+use uanops_core::archive::{self, Archived};
+use uanops_core::online::{self, Answer};
 use uanops_core::backup::{self, About as BackupOf, Look, Unlisted, Wish};
 use crate::ui::backup::{Back, Form as BackupForm, Restore, Stage as BackupStage};
 use uanops_core::add::{self, Looked, New, Ready};
@@ -69,11 +71,14 @@ pub fn check_release(s: &mut State, asked: bool) {
 pub struct Plugin {
     pub now: String,
     pub to: Option<String>,
+    /// One that is out but not offered yet.
+    pub soon: Option<tools::Soon>,
 }
 #[derive(Debug, Default)]
 pub struct Plugins {
     pub checking: bool,
-    asked: bool,
+    /// When to look by itself again.
+    next_ms: u64,
     /// A check ended without a problem since UanOps started.
     pub checked: bool,
     pub known: BTreeMap<&'static str, Plugin>,
@@ -181,8 +186,8 @@ pub fn check_plugins(s: &mut State, asked: bool) {
                     have.extend(tools::version(h.as_ref(), tool)?.map(|v| (v, h)));
                 }
                 let Some((now, h)) = have.into_iter().min_by(|a, b| uanops_core::packages::compare(&a.0, &b.0)) else { return Ok(None) };
-                let to = tools::newer(h.as_ref(), tool, &now, &Cancel::default())?;
-                Ok(Some(Plugin { now, to }))
+                let tools::Newer { to, soon } = tools::newer(h.as_ref(), tool, &now, &Cancel::default())?;
+                Ok(Some(Plugin { now, to, soon }))
             };
             match one() {
                 Ok(p) => known.extend(p.map(|p| (tool.id, p))),
@@ -193,8 +198,7 @@ pub fn check_plugins(s: &mut State, asked: bool) {
     });
 }
 /// Updates a tool on every machine that has an older one, then scans with it.
-pub fn update_plugin(s: &mut State, tool: &'static About) {
-    let Some(to) = s.plugins.known.get(tool.id).and_then(|p| p.to.clone()) else { return };
+pub fn update_plugin(s: &mut State, tool: &'static About, to: String) {
     // An install that is under way goes through it, and a scan runs it.
     let quiet = s.scanning.is_none() && s.scanning_now.is_empty() && s.busy.is_empty();
     let Some(link) = s.link.as_ref().filter(|_| quiet) else {
@@ -337,8 +341,8 @@ pub fn background(s: &mut State, on: bool) {
 pub fn prepare_all(s: &mut State, what: Prepare) {
     set_all(s, Setting::Prepare(what), move |p| p.prepare != what);
 }
-pub fn gate_all(s: &mut State, tool: &'static str) {
-    set_all(s, Setting::Gate(tool.into(), true), move |p| !p.gates.contains(tool));
+pub fn gate_all(s: &mut State, tool: &'static str, on: bool) {
+    set_all(s, Setting::Gate(tool.into(), on), move |p| p.gates.contains(tool) != on);
 }
 fn set_all(s: &mut State, what: Setting, needs: impl Fn(&Project) -> bool) {
     let Some(link) = &s.link else { return };
@@ -415,10 +419,19 @@ enum Msg {
     /// The teams on Vercel, and the projects of the one with this number.
     Sites(String, usize, Result<(Vec<Team>, Vec<Site>), String>),
     Linked(String, Result<(), String>),
+    /// How many of how many tries of leaving out overrides are done, and what came of it.
+    Trying(String, usize, usize),
+    Needed(String, Result<uanops_core::needed::Checked, String>),
     /// What a backup would hold, with the number of the look.
     BackupLook(u64, Result<Look, String>),
     /// The file, its size, what freeing space did, and the folder it was to go into.
     BackedUp(String, Result<Saved, String>, String),
+    Archiving(String, archive::Step),
+    /// With the folder it was to go into.
+    Archived(String, Result<Box<archive::Done>, String>, String),
+    Archives(Result<Vec<(Archived, archive::State)>, String>),
+    Watched,
+    Settled(Result<(), String>),
     /// What the file says it is, and a folder it could go into.
     BackupRead(String, Result<Box<(BackupOf, String)>, String>),
     Unpacked(Result<Box<Unlisted>, String>),
@@ -535,6 +548,8 @@ pub struct Link {
     asked_scans: Option<Instant>,
     /// When UanOps last scanned without being asked.
     scanned_itself: Option<Instant>,
+    /// For which scan, and by what, it was last asked which updates are too new, by project.
+    waits: HashMap<String, (u64, String)>,
     rescan: bool,
     /// This window does what is due, and not another one or the system.
     keeps: bool,
@@ -591,7 +606,7 @@ pub fn setup(s: &mut State, waker: Waker) {
     let unattended = Arc::new(Mutex::new(Cancel::default()));
     let (p, h, u) = (post.clone(), hosts.clone(), unattended.clone());
     std::thread::spawn(move || keep_schedule(&p, &h, &u));
-    s.link = Some(Link { inbox, refresh, follow, following: None, on_patches: false, asked_scans: None, scanned_itself: None, rescan: false, keeps: false, unattended, post, hosts });
+    s.link = Some(Link { inbox, refresh, follow, following: None, on_patches: false, asked_scans: None, scanned_itself: None, waits: HashMap::new(), rescan: false, keeps: false, unattended, post, hosts });
     s.windows = cfg!(windows) || std::env::var_os("WSL_DISTRO_NAME").is_some();
     s.data_dir = data_dir().map_or_else(|e| e, |d| d.display().to_string());
     check_release(s, false);
@@ -662,6 +677,7 @@ fn keep_schedule(post: &Post, hosts: &Hosts, unattended: &Mutex<Cancel>) {
         // What cannot be read is reported where it is used.
         let _ = schedule::run(hosts, &d, false, false, &cancel, &|t| {
             post.send(match t {
+                Told::Watched => Msg::Watched,
                 Told::ScanBegun(p) => Msg::ScanBegun(p.id.clone()),
                 Told::Scanned(p, r) => Msg::Scanned(p.id.clone(), r),
                 Told::Begun(p) => Msg::Preparing(p.id.clone()),
@@ -868,8 +884,7 @@ pub fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
         tally(s);
     }
     if looked {
-        if !s.plugins.asked && !s.apps.is_empty() {
-            s.plugins.asked = true;
+        if !s.apps.is_empty() && !s.plugins.checking && uanops_core::packages::now_ms() >= s.plugins.next_ms {
             check_plugins(s, false);
             check_base(s);
         }
@@ -892,6 +907,9 @@ pub fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
         scan(s, false);
     }
     scan_when_due(s);
+    if count || looked {
+        wait_again(s);
+    }
     follow_open_project(s);
     // The running times on screen.
     let second = s.patching.seconds();
@@ -906,7 +924,12 @@ fn apply(s: &mut State, m: Msg) {
             // Keep the same project selected if the list changed underneath.
             let id = s.select.take_if(|id| f.apps.iter().any(|a| a.id == *id)).or_else(|| s.apps.get(s.sel).map(|a| a.id.clone()));
             s.sel = f.apps.iter().position(|a| Some(&a.id) == id.as_ref()).unwrap_or(0);
-            s.filter = s.filter.min(f.cats.len());
+            if s.filter != crate::ui::archive::FILTER {
+                s.filter = s.filter.min(f.cats.len());
+            }
+            if !s.backup.told && !s.backup.looking {
+                look_again(s, Duration::ZERO);
+            }
             (s.source, s.apps, s.cats) = (Source::Live, f.apps, f.cats);
             if s.apps.is_empty() && !s.add.asked {
                 get_ready(s, false);
@@ -931,6 +954,10 @@ fn apply(s: &mut State, m: Msg) {
         Msg::Doing(id, what) => { s.busy.insert(id, what); }
         Msg::Acted(id, problem) => {
             s.busy.remove(&id);
+            // A push or a commit changes what a backup says is only here.
+            if s.backup.form.as_ref().is_some_and(|f| f.id == id && f.look.is_some()) {
+                look_at_backup(s);
+            }
             if problem.is_some() {
                 s.notice = problem;
             }
@@ -1032,6 +1059,10 @@ fn apply(s: &mut State, m: Msg) {
         Msg::Needs(all) => (s.needs.looking, s.needs.all) = (false, all),
         Msg::Plugins(known, failed, asked) => {
             (s.plugins.checking, s.plugins.checked) = (false, failed.is_empty());
+            // Again every day while UanOps is open, or when a new version is old enough. Sooner after a look that failed.
+            let now = uanops_core::packages::now_ms();
+            let ripe = known.values().filter_map(|x| Some(x.soon.as_ref()?.from_ms())).min().unwrap_or(u64::MAX);
+            s.plugins.next_ms = if failed.is_empty() { ripe.clamp(now + 60_000, now + 24 * 3_600_000) } else { now + 3_600_000 };
             s.plugins.known = known;
             if asked && !failed.is_empty() {
                 s.notice = Some(capital(&failed.join("\n")));
@@ -1116,6 +1147,69 @@ fn apply(s: &mut State, m: Msg) {
             }
             refresh(s);
         }
+        Msg::Archiving(id, step) => if let Some(f) = s.backup.form.as_mut().filter(|f| f.id == id) { f.step = Some(step) },
+        Msg::Archived(id, r, to) => {
+            s.busy.remove(&id);
+            let name = s.apps.iter().find(|a| a.id == id).map_or(id.clone(), |a| a.name.clone());
+            match r {
+                Ok(d) => {
+                    if s.settings.backups.is_empty() && usual(&to) {
+                        choose(s, Change::Backups(to));
+                    }
+                    s.backup.form = None;
+                    s.scans.remove(&id);
+                    let mut text = format!("{name} is archived in {}.", d.what.file);
+                    match &d.left {
+                        Some(l) => text += &format!(" {l}."),
+                        None if cfg!(windows) && matches!(d.what.host, HostId::Wsl(_)) => text += " Windows does not see the space that is free now until the disk of WSL is compacted.",
+                        None => {}
+                    }
+                    // Only away from what is gone: the person may be busy elsewhere.
+                    if s.page == DETAIL && s.apps.get(s.sel).is_some_and(|a| a.id == id) || s.apps.len() < 2 {
+                        (s.page, s.filter, s.only) = (1, crate::ui::archive::FILTER, None);
+                    }
+                    s.said = Some(format!("{name} is archived."));
+                    s.notice = Some(text);
+                }
+                Err(e) => {
+                    let e = if e == "cancelled" { "Stopped. The project is as it was".into() } else { e };
+                    if let Some(f) = s.backup.form.as_mut().filter(|f| f.id == id) {
+                        (f.stage, f.step, f.problem) = (BackupStage::Ready, None, Some(e.clone()));
+                    }
+                    if s.page != DETAIL || s.apps.get(s.sel).is_none_or(|a| a.id != id) {
+                        s.notice = Some(format!("{name} was not archived: {e}"));
+                    }
+                }
+            }
+            look_at_archives(s, true);
+            refresh(s);
+        }
+        Msg::Archives(r) => {
+            s.backup.looking = false;
+            // Said once, when UanOps opens. The list says it from then on. One that somebody holds may still turn out to be cut
+            // off, and another message is not pushed aside, so then it is looked at again.
+            if !s.backup.told && let Ok(all) = &r {
+                match all.iter().find(|(_, how)| matches!(how, archive::State::PutBack | archive::State::Finish)) {
+                    Some((a, _)) if s.notice.is_none() => {
+                        s.notice = Some(format!("Archiving {} was cut off. See Archived on Projects for how to go on.", a.name));
+                        s.backup.told = true;
+                    }
+                    Some(_) => {}
+                    None => s.backup.told = !all.iter().any(|(_, how)| matches!(how, archive::State::Working)),
+                }
+                if !s.backup.told && s.notice.is_none() {
+                    look_again(s, CRASH_CHECK);
+                }
+            }
+            s.backup.archives = Some(r);
+        }
+        Msg::Watched => look_again(s, Duration::ZERO),
+        Msg::Settled(r) => {
+            s.backup.settling = None;
+            s.notice = r.err().map(|e| capital(&e));
+            look_at_archives(s, true);
+            refresh(s);
+        }
         Msg::BackupRead(file, r) => if let Some(f) = &mut s.backup.restore {
             f.busy = None;
             // Another file was typed meanwhile.
@@ -1158,6 +1252,7 @@ fn apply(s: &mut State, m: Msg) {
             (s.backup.restore, s.fresh) = (None, vec![b.id.clone()]);
             (s.page, s.filter, s.only, s.select) = (1, 0, None, Some(b.id.clone()));
             s.backup.back = Some(b);
+            look_at_archives(s, true);
             refresh(s);
         }
         Msg::Linked(id, r) => {
@@ -1239,10 +1334,11 @@ fn apply(s: &mut State, m: Msg) {
         Msg::Record(id, r) => if s.open.id == id { s.open.record = Some(r) },
         Msg::Patched(id, r) => {
             s.patching.now.remove(&id);
-            let title = match s.busy.remove(&id) { Some(MENDING) => "Overrides not fixed", Some(LINTING) => "Biome is not set up", _ => "Not updated" };
+            let title = match s.busy.remove(&id) { Some(MENDING) => "Overrides not fixed", Some(LINTING) => "Biome is not set up", Some(REMOVING) => "Overrides not removed", _ => "Not updated" };
             match r {
                 Ok(p) => {
                     s.patching.ticks.remove(&id);
+                    s.needed.remove(&id);
                     s.patching.past.entry(id).or_default().insert(0, p);
                 }
                 Err(e) => {
@@ -1278,7 +1374,15 @@ fn apply(s: &mut State, m: Msg) {
             }
             refresh(s);
         }
+        Msg::Trying(id, n, all) => if let Some(x) = s.needed.get_mut(&id) { x.at = Some((n, all)) },
+        Msg::Needed(id, r) => if let Some(x) = s.needed.get_mut(&id) {
+            (x.at, x.answer, x.ticks) = (None, Some(r.map_err(|e| capital(&e))), Default::default());
+        },
         Msg::Rescanned(id, scan) => {
+            // The answers are about other files then.
+            if s.needed.get(&id).is_some_and(|x| matches!(&x.answer, Some(Ok(c)) if x.at.is_none() && c.fingerprint != scan.fingerprint)) {
+                s.needed.remove(&id);
+            }
             s.scans.insert(id, Ok(scan));
         }
         Msg::Removed(id) => {
@@ -1348,7 +1452,7 @@ pub fn tally(s: &mut State) {
             // Sample projects are not registered anywhere.
             None => {
                 blank = Project { id: a.id.clone(), name: a.name.clone(), path: a.path.clone(), port: a.port, category: String::new(), description: String::new(),
-                    host: Default::default(), scripts: Default::default(), holds: Default::default(), gates: Default::default(), builds: Default::default(), build_rule: None, rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, not_on_vercel: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: Default::default() };
+                    host: Default::default(), scripts: Default::default(), holds: Default::default(), gates: Default::default(), builds: Default::default(), build_rule: None, rules: Default::default(), github: None, autostart: false, restart_on_crash: false, pull_on_start: false, not_on_vercel: false, health_url: None, prepare: Default::default(), checking: Default::default(), false_alarms: Vec::new(), env: Default::default() };
                 &blank
             }
         };
@@ -1363,7 +1467,7 @@ pub fn tally(s: &mut State) {
                 a.risky.push(u.package.clone());
             }
             // What cannot be installed yet is not waiting for anyone.
-            let late = s.patching.past.get(&a.id).is_some_and(|l| patches::too_new(l, p, &scan.manager, &u).is_some());
+            let late = patches::too_new(s.patching.past.get(&a.id).map_or(&[], |l| &l[..]), scan, p, &u).is_some();
             a.updates += (!u.held && !late) as u32;
             all.push(u);
         }
@@ -1371,6 +1475,35 @@ pub fn tally(s: &mut State) {
     s.groups = packages::group(all);
     s.used = packages::used(s.apps.iter().filter_map(|a| Some((a.id.as_str(), s.scans.get(&a.id)?.as_ref().ok()?))));
     s.problems = packages::problems(s.apps.iter().filter_map(|a| Some((a.id.as_str(), s.scans.get(&a.id)?.as_ref().ok()?))));
+}
+
+/// Safe Chain was turned on or off, or its waiting time changed: the lists say so without another scan.
+fn wait_again(s: &mut State) {
+    let Some(link) = s.link.as_mut().filter(|_| s.scanning.is_none()) else { return };
+    let mut todo = Vec::new();
+    for a in s.apps.iter().filter(|a| !s.patching.now.contains_key(&a.id)) {
+        let (Some(p), Some(Ok(scan))) = (&a.project, s.scans.get(&a.id)) else { continue };
+        let p = Project { rules: s.settings.rules.clone(), ..p.clone() };
+        let Some(by) = packages::impatient(&p, scan) else { continue };
+        let asked = (scan.scanned_ms, by);
+        // One that fails is not asked again and again.
+        if link.waits.get(&a.id) != Some(&asked) {
+            link.waits.insert(a.id.clone(), asked);
+            todo.push(p);
+        }
+    }
+    if todo.is_empty() {
+        return;
+    }
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    std::thread::spawn(move || {
+        let Ok(d) = store() else { return };
+        for p in todo {
+            if let Ok(Some(scan)) = hosts.get(&p.host).and_then(|h| packages::wait_again(h.as_ref(), &d, &p, &Cancel::default())) {
+                post.send(Msg::Rescanned(p.id, scan));
+            }
+        }
+    });
 }
 
 /// Opening Patches brings old scans up to date; scans that still hold cost next to nothing.
@@ -1435,7 +1568,7 @@ pub fn scan_tool(s: &mut State, picked: &[usize], tool: &'static About) {
             let r = hosts.get(&p.host).and_then(|h| packages::scan_with(h.as_ref(), &d, p, tool.id, &Cancel::default()));
             let said = r.as_ref().map_err(String::clone).and_then(|scan| match scan.failed(tool) {
                 Some(why) => Err(why.to_string()),
-                None => Ok((crate::ui::safety::found(scan, tool), scan.found_in(tool.name))),
+                None => Ok((crate::ui::safety::found(scan, &p.false_alarms, tool), scan.found_in(tool.name))),
             });
             // An answer that did not come leaves the last one on the screen.
             post.send(r.map_or_else(|_| Msg::ScanKept(p.id.clone()), |scan| Msg::Scanned(p.id.clone(), Ok(scan))));
@@ -1726,6 +1859,25 @@ pub const LOOKING: &str = "Checking again";
 /// Has a tool fix the overrides it can, of one rule or of all.
 pub fn mend(s: &mut State, i: usize, tool: &'static About, rule: Option<String>) {
     alone(s, i, MENDING, move |host, d, p, cancel, tell| patches::mend(host, d, p, tool.id, rule.as_deref(), cancel, tell));
+}
+/// What is said while overrides are taken out.
+pub const REMOVING: &str = "Removing overrides";
+pub fn drop_overrides(s: &mut State, i: usize, keys: Vec<String>) {
+    alone(s, i, REMOVING, move |host, d, p, cancel, tell| patches::drop_overrides(host, d, p, &keys, cancel, tell));
+}
+/// Finds out which overrides are still needed. On copies, so whatever else happens to the project can go on.
+pub fn try_overrides(s: &mut State, i: usize) {
+    let (Some(link), Some(p)) = (&s.link, s.apps.get(i).and_then(|a| a.project.clone())) else { return };
+    if s.needed.get(&p.id).is_some_and(|x| x.at.is_some()) {
+        return;
+    }
+    let cancel = Cancel::default();
+    s.needed.insert(p.id.clone(), crate::ui::needed::Tried { at: Some((0, 0)), cancel: cancel.clone(), ..Default::default() });
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    std::thread::spawn(move || {
+        let r = hosts.get(&p.host).and_then(|h| uanops_core::needed::check(h.as_ref(), &p, &cancel, &|n, all| { post.send(Msg::Trying(p.id.clone(), n, all)); }));
+        post.send(Msg::Needed(p.id, r));
+    });
 }
 /// Sets up Biome, with these settings or its own.
 pub fn lint(s: &mut State, i: usize, style: Option<String>) {
@@ -2025,8 +2177,81 @@ pub fn open_backup(s: &mut State, i: usize) {
         return;
     }
     let Some(a) = s.apps.get(i) else { return };
-    s.backup.form = Some(BackupForm { id: a.id.clone(), to: TextEdit::new(&s.settings.backups), env: true, zip: s.settings.zip, free: false, whole: false, look: None, asked: 0, stage: BackupStage::Ready, problem: None });
+    s.backup.form = Some(BackupForm { id: a.id.clone(), to: TextEdit::new(&s.settings.backups), env: true, zip: s.settings.zip, free: false, whole: false, archive: false, links: false, online: None, address: TextEdit::new(""), step: None, look: None, asked: 0, stage: BackupStage::Ready, problem: None });
     look_at_backup(s);
+}
+pub fn open_archive(s: &mut State, i: usize) {
+    open_backup(s, i);
+    // The look under way is one for a backup.
+    if let Some(f) = s.backup.form.as_mut().filter(|f| matches!(f.stage, BackupStage::Looking)) {
+        (f.archive, f.stage) = (true, BackupStage::Ready);
+        look_at_backup(s);
+    }
+}
+pub fn make_archive(s: &mut State) {
+    let (Some(link), Some(f)) = (&s.link, s.backup.form.as_mut().filter(|f| f.archive && matches!(f.stage, BackupStage::Ready))) else { return };
+    let to = f.to.text.trim().to_string();
+    let problem = if to.is_empty() { Some("Choose the folder for the archive first.") } else if s.busy.contains_key(&f.id) { Some("Wait until UanOps is done with this project.") } else { None };
+    if let Some(p) = problem {
+        f.problem = Some(p.into());
+        return;
+    }
+    let says = crate::ui::archive::answer(f);
+    s.busy.insert(f.id.clone(), "Archiving");
+    let (cancel, ask, id) = (Cancel::default(), archive::Ask { zip: f.zip, links: f.links, online: says }, f.id.clone());
+    (f.stage, f.step, f.problem) = (BackupStage::Working(cancel.clone()), None, None);
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    std::thread::spawn(move || {
+        let r = store().and_then(|d| archive::run(&hosts, &d, &id, &ask, &to, &|step| { post.send(Msg::Archiving(id.clone(), step)); }, &cancel));
+        post.send(Msg::Archived(id, r.map(Box::new), to));
+    });
+}
+/// `ask` also has their machines say whether the files are still there, which starts a distro that is not running.
+pub fn look_at_archives(s: &mut State, ask: bool) {
+    archives_after(s, ask, Duration::ZERO);
+}
+/// By itself. The list that is open would no longer know where the files are if nobody were asked.
+fn look_again(s: &mut State, wait: Duration) {
+    archives_after(s, s.page == 1 && s.filter == crate::ui::archive::FILTER, wait);
+}
+fn archives_after(s: &mut State, ask: bool, wait: Duration) {
+    let Some(link) = &s.link else { return };
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    s.backup.looking = true;
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        post.send(Msg::Archives(store().and_then(|d| archive::all(ask.then_some(&*hosts), &d))))
+    });
+}
+/// After archiving was cut off: deletes what is left of the folder, or gives it its name back.
+pub fn settle_archive(s: &mut State, at_ms: u64, finish: bool) {
+    let Some(link) = s.link.as_ref().filter(|_| s.backup.settling.is_none()) else { return };
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    (s.backup.settling, s.notice) = (Some(at_ms), None);
+    std::thread::spawn(move || post.send(Msg::Settled(store().and_then(|d| if finish { archive::finish(&hosts, &d, at_ms, &Cancel::default()) } else { archive::put_back(&hosts, &d, at_ms) }))));
+}
+/// Whether the site of an archived project is online, as the person says. None looks its packages up again.
+pub fn watch_archive(s: &mut State, at_ms: u64, says: Option<Answer>) {
+    let Some(link) = s.link.as_ref().filter(|_| s.backup.settling.is_none()) else { return };
+    let (post, hosts) = (link.post.clone(), link.hosts.clone());
+    (s.backup.settling, s.notice) = (Some(at_ms), None);
+    std::thread::spawn(move || post.send(Msg::Settled(store().and_then(|d| match says {
+        Some(a) => online::answer(&hosts, &d, at_ms, &a),
+        None => online::check(&hosts, &d, at_ms, &Cancel::default()),
+    }))));
+}
+/// The form for restoring, filled in.
+pub fn restore_archived(s: &mut State, a: &Archived) {
+    if s.backup.restore.as_ref().is_some_and(|r| r.busy.is_some() || r.asks.is_some()) {
+        // What is under way there comes first.
+        s.page = ADD;
+        return;
+    }
+    open_add(s);
+    s.add.host = a.host.clone();
+    get_ready(s, false);
+    s.backup.restore = Some(Restore { file: TextEdit::new(&a.file), to: TextEdit::new(&a.folder), ..Default::default() });
+    read_backup(s);
 }
 /// Finds out what would be in it, and what to know about the folder.
 pub fn look_at_backup(s: &mut State) {
@@ -2034,9 +2259,14 @@ pub fn look_at_backup(s: &mut State) {
     let (Some(link), Some(f)) = (&s.link, s.backup.form.as_mut().filter(|f| matches!(f.stage, BackupStage::Ready))) else { return };
     f.asked = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     (f.stage, f.problem) = (BackupStage::Looking, None);
+    let archive = f.archive;
+    if s.open.sure.as_deref() == Some("archive-go") {
+        // It was asked about another folder.
+        s.open.sure = None;
+    }
     let (post, hosts, id, n) = (link.post.clone(), link.hosts.clone(), f.id.clone(), f.asked);
     let (wish, to) = (Wish { env: true, whole: f.whole, zip: f.zip }, Some(f.to.text.trim().to_string()).filter(|t| !t.is_empty()));
-    std::thread::spawn(move || post.send(Msg::BackupLook(n, store().and_then(|d| backup::look(&hosts, &d, &id, &wish, to.as_deref(), &Cancel::default())))));
+    std::thread::spawn(move || post.send(Msg::BackupLook(n, store().and_then(|d| if archive { archive::look(&hosts, &d, &id, to.as_deref(), &Cancel::default()) } else { backup::look(&hosts, &d, &id, &wish, to.as_deref(), &Cancel::default()) }))));
 }
 pub fn make_backup(s: &mut State) {
     let (Some(link), Some(f)) = (&s.link, s.backup.form.as_mut().filter(|f| matches!(f.stage, BackupStage::Ready))) else { return };

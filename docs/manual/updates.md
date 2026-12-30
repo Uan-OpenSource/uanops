@@ -73,7 +73,7 @@ When they are done, **Commit finished** lists what is ready and commits it, or c
 
 ## Why an update is not offered
 
-- **Too new to install yet**: Safe Chain refuses versions younger than 48 hours, or the time you chose in **Settings**. The list says when you can try again.
+- **Too new to install yet**: Safe Chain refuses versions younger than 48 hours, or the time you chose in **Settings**. The list shows them in a part of their own, with the hours left, and they cannot be ticked until then. When there is an older version that is old enough, the update can be ticked and says which one it goes to for now.
 - **Held back by another package**: a package that uses it does not accept the fixed version. UanOps says which one, and whether there is a newer release of it. You can still tick it on the project's own page. That forces the version with an override and may break the other package.
 - **On hold**: you pressed **Hold**. Press **Release** to be offered it again.
 - **No fix yet**: nobody has published a fixed version.

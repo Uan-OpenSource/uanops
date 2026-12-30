@@ -61,6 +61,10 @@ pub struct State {
     pub package: Option<String>,
     /// The variable being typed on a project's Settings.
     pub variable: TextEdit,
+    /// Which overrides are still needed, by project.
+    pub needed: HashMap<String, ui::needed::Tried>,
+    /// The finding that is being called a false alarm, and why.
+    pub alarm: (String, TextEdit),
     pub add: ui::add::Form,
     /// Just added, and to be scanned once they are on the list.
     pub fresh: Vec<String>,
@@ -152,14 +156,34 @@ fn fixture_ready(s: &mut State, id: &str) {
 fn limits(s: &mut State) {
     let Some(Ok(c)) = s.scans.get_mut(&s.apps[1].id.clone()) else { return };
     c.hygiene.retain(|h| h.rule == "OA008");
-    let note = |rule: &str, severity, message: &str, package: &str, details: &str, mend: Option<&str>| Hygiene { rule: rule.into(), severity, package: package.into(), message: message.into(), details: details.into(), url: Some("https://example.com".into()), mend: mend.map(String::from), reinstall: false };
+    let note = |rule: &str, severity, message: &str, package: &str, details: &str, mend: Option<&str>| Hygiene { rule: rule.into(), severity, package: package.into(), message: message.into(), details: details.into(), url: Some("https://example.com".into()), mend: mend.map(String::from), reinstall: false, evidence: None };
     c.hygiene.push(note("OA011", Severity::Moderate, "Override floor exceeds every declaring package", "sailbag", "Every package that asks for sailbag accepts major 7 at most, but the override also lets 8 and above in.", Some("override limited to >=7.5.1 <8")));
     c.hygiene.push(note("DM001", Severity::Moderate, "Package that is given up, or holds back a fix", "hullscrape", "The makers of hullscrape no longer support it. They say: use keelscrape instead.", None));
 }
+/// A finding about an override that is only about some versions, as it is or marked.
+fn doubtful(s: &mut State, marked: bool) {
+    use uanops_core::alarms::{Evidence, Mark};
+    let e = Evidence { key: "knotmatch@^10".into(), to: "11.0.10".into(), copies: vec!["3.1.5".into(), "11.0.10".into()], about: vec![], tool: "CVE Lite 1.50.0".into(), manager: "pnpm".into(), proven: true, private: false };
+    let h = Hygiene { rule: "OA008".into(), severity: Severity::Critical, package: "knotmatch".into(), message: "Override floor not applied - vulnerable copy still on disk".into(), details: "knotmatch is pinned to 11.0.10 but 1 installed copy at 3.1.5 is below the floor.".into(), url: Some("https://example.com".into()), mend: None, reinstall: false, evidence: Some(e) };
+    if marked && let Some(p) = &mut s.apps[1].project { p.false_alarms = vec![Mark::new(&h, "The override is only about version 10").unwrap()]; }
+    if let Some(Ok(c)) = s.scans.get_mut(&s.apps[1].id.clone()) { c.hygiene.retain(|h| h.rule != "OA008"); c.hygiene.push(h); }
+    s.problem = Some("rule OA008".into());
+}
+/// What came of leaving out each override.
+fn tried(s: &mut State) {
+    use uanops_core::needed::{Answer, Back, Checked, Verdict};
+    let back = |title: &str| Back { package: "sailbag".into(), version: "6.2.1".into(), severity: Severity::High, title: title.into() };
+    let one = |key: &str, to: &str, verdict| Answer { key: key.into(), to: to.into(), verdict };
+    let c = Checked { at_ms: uanops_core::packages::now_ms(), fingerprint: String::new(), outdated: vec![Back { package: "ropewalk".into(), version: "6.3.1".into(), ..back("Bad") }], together: Some(Verdict::Spare(vec![])),
+        answers: vec![one("sailbag", ">=7.5.1", Verdict::Needed(vec![back("Writes files outside of the folder it unpacks into"), back("Follows links out of the folder")])),
+            one("gullsocket", "8.21.0", Verdict::Spare(vec![])), one("knotparse", "^2.1.4", Verdict::Spare(vec![("knotparse".into(), "2.1.4".into(), "3.0.0".into())])),
+            one("@quay/ropes", "1.0.2", Verdict::CannotTell("The registry refused the login".into()))] };
+    s.needed.insert(s.apps[1].id.clone(), ui::needed::Tried { answer: Some(Ok(c)), ticks: ["gullsocket".to_string()].into(), ..Default::default() });
+}
 /// One tool has a newer version, the other is the newest.
 fn plugins(s: &mut State) {
-    s.plugins.known.insert("cve-lite", live::Plugin { now: "1.49.0".into(), to: Some("1.50.0".into()) });
-    s.plugins.known.insert("safe-chain", live::Plugin { now: "1.5.32".into(), to: None });
+    s.plugins.known.insert("cve-lite", live::Plugin { now: "1.49.0".into(), to: Some("1.50.0".into()), soon: None });
+    s.plugins.known.insert("safe-chain", live::Plugin { now: "1.5.32".into(), to: None, soon: Some(uanops_core::tools::Soon { version: "1.5.40".into(), out_ms: uanops_core::packages::now_ms() - 7 * 3_600_000 }) });
 }
 fn fixture(s: &mut State) {
     s.source = Source::Live;
@@ -251,7 +275,7 @@ fn updating(s: &mut State, how: usize) {
     (s.apps[1].on, s.apps[1].ours, s.page, s.tab) = (false, false, 10, 3);
     fixture_checks(s, how == 0);
     let patch = |stage, package: &str, from: &str, to: &str, broke: bool, ago| Patch {
-        at_ms: uanops_core::packages::now_ms() - ago, stage, still: vec![], unsure: false, skipped: vec![], notes: vec![], fingerprint: String::new(), pull_request: None, linted: None, built: None,
+        at_ms: uanops_core::packages::now_ms() - ago, stage, still: vec![], unsure: false, skipped: vec![], notes: vec![], fingerprint: String::new(), pull_request: None, linted: None, built: None, stuck: None,
         changes: vec![Change { package: package.into(), from: Some(from.into()), to: Some(to.into()), forced: false, severity: Some(Severity::Critical), fixes: [package.to_string()].into(), now: Some(to.into()), mended: None }],
         checks: [("Types", true, true), ("Lint", false, false), ("Build", true, !broke)].map(|(n, b, a)| Check { name: n.into(), before: Some(b), after: Some(a),
             output: if n == "Build" && broke { "Failed to compile.\n\n./src/reports/export.ts:14:9\nType error: Property 'unstable_after' does not exist on type 'typeof import(\"next/server\")'.".into() } else if n == "Lint" { "> next lint\nInvalid project directory provided, no such directory: /x/lint".into() } else { String::new() } }).into(),
@@ -396,7 +420,7 @@ fn fixture_scans(s: &mut State) {
         if i % 5 == 2 { findings.push(find("reefmatch", Severity::Moderate, "Slow matching of nested patterns", "10.2.6", Fix::None)); }
         let force = |package: &str| Override { package: package.into(), version: ">=7.5.1".into(), quiet: true };
         let overrides = if i % 4 == 1 { vec![force("sailbag"), force("gullsocket"), force("knotparse")] } else { vec![] };
-        let rule = |n: &str, severity, message: &str, package: &str| Hygiene { rule: n.into(), severity, package: package.into(), message: message.into(), details: format!("{package} is forced to >=7.5.1, but every package that asks for it accepts only versions in that range."), url: Some("https://example.com".into()), mend: match n { "OA009" => some("override removed"), "OA011" => some("override limited to >=7.5.1 <8"), "OA003" => some("override moved to pnpm.overrides"), _ => None }, reinstall: n == "OA008" };
+        let rule = |n: &str, severity, message: &str, package: &str| Hygiene { rule: n.into(), severity, package: package.into(), message: message.into(), details: format!("{package} is forced to >=7.5.1, but every package that asks for it accepts only versions in that range."), url: Some("https://example.com".into()), mend: match n { "OA009" => some("override removed"), "OA011" => some("override limited to >=7.5.1 <8"), "OA003" => some("override moved to pnpm.overrides"), _ => None }, reinstall: n == "OA008", evidence: None };
         let mut hygiene = Vec::new();
         if i % 4 == 1 { hygiene.extend([rule("OA009", Severity::Low, "All parent dependency ranges are contained within the override range", "sailbag"), rule("OA009", Severity::Low, "All parent dependency ranges are contained within the override range", "gullsocket")]); }
         if i % 9 == 1 { hygiene.push(rule("OA008", Severity::High, "Override floor not applied - vulnerable copy still on disk", "sailbag")); }
@@ -412,7 +436,7 @@ fn fixture_scans(s: &mut State) {
         if i % 4 == 2 { deps.extend([dep("zod", ["4.6.7", "4.9.1", "3.25.0"][i % 3], Some("^4.0.0"), false), dep("tailwindcss", "4.4.0", Some("^4"), true)]); }
         let problems = if i == 7 { vec!["npm audit gave no answer in 90 s".into()] } else { vec![] };
         let now = uanops_core::packages::now_ms();
-        s.scans.insert(a.id.clone(), Ok(Scan { base: None, server: String::new(), no_lint: (i % 6 == 1).then_some(uanops_core::lint::NoLint::NextLint), records: vec![], path: a.path.clone(), manager: ["npm", "npm", "pnpm", "npm", "pnpm", "npm", "yarn", "npm", "bun"][i % 9].into(), scanned_ms: now - 720_000, expires_ms: now, fingerprint: String::new(), outdated, findings, overrides, hygiene, tools: [("cve-lite".to_string(), Fared::Ran), ("safe-chain".to_string(), Fared::Ran)].into(), stale: if i % 4 == 1 { old_installs() } else { vec![] }, deps, problems, looked: Default::default() }));
+        s.scans.insert(a.id.clone(), Ok(Scan { late: vec![], patience: String::new(), base: None, server: String::new(), no_lint: (i % 6 == 1).then_some(uanops_core::lint::NoLint::NextLint), records: vec![], path: a.path.clone(), manager: ["npm", "npm", "pnpm", "npm", "pnpm", "npm", "yarn", "npm", "bun"][i % 9].into(), scanned_ms: now - 720_000, expires_ms: now, fingerprint: String::new(), outdated, findings, overrides, hygiene, tools: [("cve-lite".to_string(), Fared::Ran), ("safe-chain".to_string(), Fared::Ran)].into(), stale: if i % 4 == 1 { old_installs() } else { vec![] }, deps, problems, looked: Default::default() }));
     }
     s.scans.insert(s.apps[9].id.clone(), Err("it has no package.json".into()));
     let (id, holds) = (s.apps[1].id.clone(), ["eslint"]);
@@ -484,9 +508,38 @@ fn backing_up(s: &mut State) {
     (s.page, s.tab) = (10, 0);
     (s.apps[s.sel].on, s.apps[s.sel].ours) = (false, false);
     let look = uanops_core::backup::Look { folder: "/home/me/work/tidepool".into(), files: 1284, bytes: 96 << 20, env: vec![".env.local".into()], left_out: vec!["node_modules".into(), ".next".into()], left_kb: 1_340_000,
-        only_here: vec!["3 commits not pushed".into(), "1 stash".into(), "2 files not committed".into(), "1 file with variables, such as .env".into()],
+        only_here: vec!["3 commits not pushed".into(), "1 stash".into(), "2 files not committed".into(), "1 file with variables, such as .env".into()], to_push: 3,
         warnings: vec!["Databases and other data in Docker are not in it".into()], ..Default::default() };
-    s.backup.form = Some(Form { id: s.apps[s.sel].id.clone(), to: TextEdit::new("/mnt/d/Backups"), env: true, zip: false, free: false, whole: false, look: Some(look), asked: 1, stage: Stage::Ready, problem: None });
+    s.backup.form = Some(Form { id: s.apps[s.sel].id.clone(), to: TextEdit::new("/mnt/d/Backups"), env: true, zip: false, free: false, whole: false, archive: false, links: false, online: None, address: TextEdit::new(""), step: None, look: Some(look), asked: 1, stage: Stage::Ready, problem: None });
+}
+fn archiving(s: &mut State) {
+    backing_up(s);
+    let f = s.backup.form.as_mut().unwrap();
+    f.archive = true;
+    f.look.as_mut().unwrap().site = Some(uanops_core::online::Look { found: uanops_core::online::Found::Offline, previews: 2, packages: 412, blind: None });
+    f.look.as_mut().unwrap().warnings.push("The archive would be on the same disk as the project, so it is lost with it when that disk fails".into());
+}
+fn site(s: &mut State, found: uanops_core::online::Found) {
+    archiving(s);
+    s.backup.form.as_mut().unwrap().look.as_mut().unwrap().site = Some(uanops_core::online::Look { found, previews: 0, packages: 412, blind: Some("not watched, because they are not from npm's registry: @tidepool/db".into()) });
+}
+fn on_vercel() -> uanops_core::online::Found {
+    uanops_core::online::Found::Online { url: "https://tidepool.example".into(), page: "https://vercel.com/me/tidepool".into() }
+}
+fn archived(s: &mut State) {
+    use uanops_core::online::{Known, Online, Watch};
+    use uanops_core::archive::{Archived, Going, State as How};
+    let now = uanops_core::packages::now_ms();
+    let one = |n: u64, name: &str, going, how| (Archived { at_ms: now - n * 86_400_000, id: name.to_lowercase(), name: name.into(), host: Default::default(), folder: format!("/home/me/work/{}", name.to_lowercase()), file: format!("/mnt/d/Backups/{}-2026-12-25-101500.tar.gz", name.to_lowercase()), bytes: (n * 13) << 20, made_ms: now, going, online: Some(Online::No { at_ms: now - n * 86_400_000, said: n.is_multiple_of(2) }) }, how);
+    let with = |mut x: (Archived, How), online| { x.0.online = online; x };
+    let watch = || Watch { url: "https://atlas.example".into(), versions: (0..312).map(|n| (format!("p{n}"), ["1.0.0".to_string()].into())).collect(), checked_ms: Some(now - 2 * 3_600_000), ..Default::default() };
+    let bad = Known { package: "gull".into(), version: "1.0.0".into(), severity: uanops_core::packages::Severity::Critical, title: "Steals chips".into(), url: None };
+    (s.page, s.filter, s.only) = (1, ui::archive::FILTER, None);
+    s.backup.archives = Some(Ok(vec![
+        with(one(1, "Atlas", None, How::Here), Some(Online::Yes(Box::new(Watch { found: vec![bad], ..watch() })))),
+        with(one(5, "Reef", None, How::Here), Some(Online::Yes(Box::new(Watch { url: "https://reef.example".into(), checked_ms: Some(now - 5 * 86_400_000), problem: Some("npm advisories: could not resolve host".into()), ..watch() })))),
+        with(one(6, "Sandbar", None, How::Here), None),
+        one(1, "Orchard", None, How::Here), one(2, "Harbour", Some(Going::Clearing), How::Finish), one(3, "Lantern", Some(Going::Aside), How::PutBack), one(9, "Quarry", None, How::Gone), one(40, "Meadow", None, How::Changed)]));
 }
 fn restoring(s: &mut State) {
     use uanops_core::backup::About;
@@ -494,7 +547,7 @@ fn restoring(s: &mut State) {
     s.distros = vec!["Ubuntu-24.04".into()];
     let mut project = s.apps.iter().find_map(|a| a.project.clone()).unwrap();
     project.name = "Orchard".into();
-    let about = About { format: 1, made_ms: uanops_core::packages::now_ms() - 3 * 86_400_000, uanops: "0.1.33".into(), system: "linux".into(), inside: String::new(), files: 1284, bytes: 96 << 20, env: true,
+    let about = About { format: 1, made_ms: uanops_core::packages::now_ms() - 3 * 86_400_000, uanops: "0.1.33".into(), system: "linux".into(), inside: String::new(), files: 1284, bytes: 96 << 20, env: true, any_env: Some(true),
         left_out: vec!["node_modules".into()], programs: vec!["node v24.1.0".into(), "pnpm 11.2.0".into()], project, updates: vec![] };
     s.backup.restore = Some(ui::backup::Restore { file: TextEdit::new("/mnt/d/Backups/orchard-2026-12-25-101500.tar.gz"), to: TextEdit::new("/home/me/work/orchard"), about: Some(about), ..Default::default() });
 }
@@ -617,6 +670,16 @@ pub fn run() {
             ("live-scanning-projects", |s| { fixture(s); scanning(s, 12); s.page = 1; }),
             ("live-scanning-packages", |s| { fixture(s); scanning(s, 0); s.page = 10; s.tab = 3; }),
             ("live-packages", |s| { fixture(s); s.page = 10; s.tab = 3; }),
+            ("live-packages-stuck", |s| { fixture(s); updating(s, 2); let id = s.apps[1].id.clone(); let l = &mut s.patching.past.get_mut(&id).unwrap()[0]; (l.stage, l.stuck) = (uanops_core::patch::Stage::Interrupted, Some("npm.pkg.example.com refused the login: REEF_TOKEN, which .npmrc asks for, is not set where UanOps runs. Set it in the file your shell reads when it starts and open UanOps again, or in this project's Settings under Environment variables.\nERR_PNPM_FETCH_401  GET https://npm.pkg.example.com/download/@reef/db/0.39.0: Unauthorized - 401".into())); }),
+            ("live-packages-incomplete", |s| { fixture(s); (s.page, s.tab) = (10, 3); s.apps[1].scan_problem = Some("pnpm outdated: WARN  Issue while reading \"/home/me/Projects/tidepool/.npmrc\". Failed to replace env in config: ${GITHUB_TOKEN}; pnpm audit: ERR_PNPM_FETCH_401  GET https://npm.pkg.github.com/download/@tidepool/db/0.39.0: Unauthorized - 401".into()); }),
+            ("live-safety-incomplete", |s| { fixture(s); (s.page, s.tab) = (10, 6); s.apps[1].scan_problem = Some("pnpm outdated: WARN  Issue while reading \"/home/me/Projects/tidepool/.npmrc\". Failed to replace env in config: ${GITHUB_TOKEN}; pnpm audit: ERR_PNPM_FETCH_401  GET https://npm.pkg.github.com/download/@tidepool/db/0.39.0: Unauthorized - 401".into()); }),
+            ("live-packages-late", |s| {
+                fixture(s); (s.page, s.tab) = (10, 3); (s.apps[1].on, s.apps[1].ours) = (false, false); s.problem = None;
+                let id = s.apps[1].id.clone();
+                let late = |n: &str, v: &str, h: u64, took: Option<&str>| uanops_core::patch::Skipped { package: n.into(), needs: n.into(), version: v.into(), until_ms: uanops_core::packages::now_ms() + h * 3_600_000 - 9, took: took.map(String::from) };
+                if let Some(Ok(c)) = s.scans.get_mut(&id) { c.late = vec![late("lucide-react", "1.95.0", 35, None), late("@types/node", "26.6.12", 36, Some("26.6.11"))]; }
+                live::tally(s);
+            }),
             ("live-packages-held", |s| { fixture(s); (s.page, s.tab) = (10, 3); (s.apps[1].on, s.apps[1].ours) = (false, false); s.problem = None; }),
             ("live-safety", |s| { fixture(s); (s.page, s.tab) = (10, 6); (s.apps[1].on, s.apps[1].ours) = (false, false); s.problem = None; }),
             ("live-safety-log", |s| { fixture(s); (s.page, s.tab) = (10, 6); recorded(s); }),
@@ -734,6 +797,11 @@ pub fn run() {
             ("live-tidy-first", |s| { fixture(s); s.page = ui::TIDY; s.tidy.looking = Some((9, 35)); }),
             ("live-tidy-none", |s| { fixture(s); s.page = ui::TIDY; s.tidy.look = Some(uanops_core::tidy::Look { at_ms: uanops_core::packages::now_ms(), ..Default::default() }); }),
             ("live-preferences", |s| { fixture(s); s.page = ui::PREFERENCES; }),
+            ("live-settings-off-for-all", |s| {
+                fixture(s); s.page = ui::PREFERENCES; plugins(s);
+                for p in s.apps.iter_mut().filter_map(|a| a.project.as_mut()) { p.gates.insert("safe-chain".into()); }
+                s.open.sure = Some("none-safe-chain".into());
+            }),
             ("live-preferences-light", |s| { fixture(s); s.page = ui::PREFERENCES; s.light = true; s.settings.off.insert("cve-lite".into()); s.settings.new_gates.insert("safe-chain".into());
                 s.apps.iter_mut().take(5).filter_map(|a| a.project.as_mut()).for_each(|p| p.gates.clear()); s.notice = Some("Cursor did not open. Is its `cursor` command installed?".into()); }),
             ("live-security-off", |s| { fixture(s); s.page = 3; s.settings.off.insert("cve-lite".into()); for c in s.scans.values_mut().flatten() { c.hygiene.clear(); c.tools.insert("cve-lite".into(), Fared::Off); } }),
@@ -759,6 +827,11 @@ pub fn run() {
             ("live-settings-plugins", |s| { fixture(s); s.page = crate::ui::PREFERENCES; plugins(s); }),
             ("live-safety-limit", |s| { fixture(s); (s.page, s.tab) = (10, 6); (s.apps[1].on, s.apps[1].ours) = (false, false); limits(s); s.problem = Some("rule OA011".into()); }),
             ("live-safety-old-copy", |s| { fixture(s); (s.page, s.tab, s.light) = (10, 6, true); (s.apps[1].on, s.apps[1].ours) = (false, false); limits(s); s.problem = Some("rule OA008".into()); }),
+            ("live-safety-alarm", |s| { fixture(s); (s.page, s.tab) = (10, 6); (s.apps[1].on, s.apps[1].ours) = (false, false); doubtful(s, false); }),
+            ("live-safety-alarm-why", |s| { fixture(s); (s.page, s.tab) = (10, 6); (s.apps[1].on, s.apps[1].ours) = (false, false); doubtful(s, false); s.alarm.0 = "OA008 knotmatch@^10".into(); }),
+            ("live-safety-alarm-marked", |s| { fixture(s); (s.page, s.tab, s.light) = (10, 6, true); (s.apps[1].on, s.apps[1].ours) = (false, false); doubtful(s, true); }),
+            ("live-safety-needed", |s| { fixture(s); (s.page, s.tab) = (10, 6); (s.apps[1].on, s.apps[1].ours) = (false, false); tried(s); }),
+            ("live-safety-needed-busy", |s| { fixture(s); (s.page, s.tab, s.light) = (10, 6, true); (s.apps[1].on, s.apps[1].ours) = (false, false); s.needed.insert(s.apps[1].id.clone(), ui::needed::Tried { at: Some((2, 5)), ..Default::default() }); }),
             ("live-safety-given-up", |s| { fixture(s); (s.page, s.tab) = (10, 6); (s.apps[1].on, s.apps[1].ours) = (false, false); limits(s); s.problem = Some("rule DM001".into()); }),
             ("live-projects-only", |s| { fixture(s); let all: Vec<usize> = (0..s.apps.len()).filter(|&i| s.apps[i].changed > 0).collect(); ui::show_only(s, "Uncommitted", &all); }),
             ("live-dash-plugins", |s| { fixture(s); plugins(s); }),
@@ -771,9 +844,21 @@ pub fn run() {
             ("live-backup", |s| { fixture(s); backing_up(s); }),
             ("live-backup-light", |s| { fixture(s); backing_up(s); s.light = true; let f = s.backup.form.as_mut().unwrap(); (f.zip, f.free) = (true, true); f.problem = Some("there is no folder /mnt/d/Backups".into()); }),
             ("live-backup-around", |s| { fixture(s); backing_up(s); s.backup.form.as_mut().unwrap().look = Some(uanops_core::backup::Look { around: Some("/home/me/work/harbour".into()), ..Default::default() }); }),
+            ("live-backup-again", |s| { fixture(s); backing_up(s); s.backup.form.as_mut().unwrap().stage = ui::backup::Stage::Looking; }),
             ("live-backup-working", |s| { fixture(s); backing_up(s); s.backup.form.as_mut().unwrap().stage = ui::backup::Stage::Working(Default::default()); }),
             ("live-backup-done", |s| { fixture(s); backing_up(s); s.backup.form.as_mut().unwrap().stage = ui::backup::Stage::Done { file: "/mnt/d/Backups/tidepool-2026-12-28-101500.tar.gz".into(), bytes: 31 << 20, freed: Some(Ok(1_340_000)) }; }),
-            ("live-restore-file", |s| { fixture(s); restoring(s); let r = s.backup.restore.as_mut().unwrap(); (r.about, r.file) = (None, TextEdit::default()); }),
+            ("live-archive", |s| { fixture(s); archiving(s); }),
+            ("live-archive-sure", |s| { fixture(s); archiving(s); s.light = true; s.open.sure = Some("archive-go".into()); }),
+            ("live-archive-online", |s| { fixture(s); site(s, on_vercel()); }),
+            ("live-archive-online-kept", |s| { fixture(s); site(s, on_vercel()); s.backup.form.as_mut().unwrap().online = Some(true); s.light = true; }),
+            ("live-archive-unknown", |s| { fixture(s); site(s, uanops_core::online::Found::Unknown { why: "its folder is not linked to Vercel".into() }); }),
+            ("live-dash-archived", |s| { fixture(s); archived(s); s.page = 0; }),
+            ("live-archive-links", |s| { fixture(s); archiving(s); s.backup.form.as_mut().unwrap().look.as_mut().unwrap().outside = vec!["public/photos -> /mnt/d/Photos".into()]; }),
+            ("live-archive-blocked", |s| { fixture(s); archiving(s); s.backup.form.as_mut().unwrap().look.as_mut().unwrap().blocks = vec!["It runs. Stop it first".into(), "The archive of Orchard is in this folder. Move it elsewhere first".into()]; }),
+            ("live-archive-working", |s| { fixture(s); archiving(s); let f = s.backup.form.as_mut().unwrap(); (f.stage, f.step) = (ui::backup::Stage::Working(Default::default()), Some(uanops_core::archive::Step::Comparing)); }),
+            ("live-archived", |s| { fixture(s); archived(s); }),
+            ("live-archived-light", |s| { fixture(s); archived(s); s.light = true; s.backup.settling = Some(4); }),
+            ("live-restore-file", |s| { fixture(s); restoring(s); let r = s.backup.restore.as_mut().unwrap(); (r.about, r.file, r.problem) = (None, TextEdit::default(), Some("Choose the backup first.".into())); }),
             ("live-restore", |s| { fixture(s); restoring(s); }),
             ("live-restore-light", |s| { fixture(s); restoring(s); s.light = true; s.backup.restore.as_mut().unwrap().busy = Some(("Restoring, and comparing every file", Default::default())); }),
             ("live-restore-trust", |s| { fixture(s); restoring(s); let r = s.backup.restore.as_mut().unwrap(); r.asks = Some(uanops_core::backup::Unlisted { host: Default::default(), folder: "/home/me/work/orchard".into(),

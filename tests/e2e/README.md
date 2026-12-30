@@ -32,8 +32,16 @@ Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures
 | `blocked` | "Never push with a finding": a secret holds back a push by command and from the window |
 | `housekeeping` | Only what was ticked and confirmed goes, never through a link, from what runs, or something of the person's |
 | `backup` | A backup holds every file and is read by other programs, it comes back as it was, and one with programs, damage or a folder in use is held |
+| `archive` | A finished project becomes one file and its folder goes, it comes back as it was, and one that runs or was cut off is held |
+| `in-place` | A page is in its place at once, so that a press never hits what is only passing by |
+| `live-site` | A finished project whose site is online: not archived without a choice, looked up daily when it stays online, and no answer is never a clean one |
 | `dashboard` | Every number, line and button leads to the projects it names, and to no other |
 | `secrets` | What `.env` files hold stays out of copied text, the activity log and what an assistant is told |
+| `held` | New versions that Safe Chain holds back: marked before anyone tries them, offered once they are old enough |
+| `held-override` | Fixing overrides leaves alone what fits, and never takes a version that Safe Chain still holds back |
+| `needed` | Which overrides are still needed: tried on copies, and one that is not is removed with the checks |
+| `new-tool` | A version of CVE Lite that is not two days old: shown with its day, installed early only after asking, and never when it is known malware |
+| `alarms` | A false finding about an override: marked with a reason, reported without naming the project, and back when the override changes |
 | `tools` | CVE Lite's database: download, use, a failed update, removing. A report, options that are typed, and port ranges for new projects |
 | `search` | Who has a vulnerability or a package: affected, not affected or unknown, and the update for the projects ticked |
 | `wsl` | Only with `--windows`: an older helper in WSL, a damaged one, and a WSL that does not answer |

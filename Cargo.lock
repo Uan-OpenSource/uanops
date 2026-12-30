@@ -1464,7 +1464,7 @@ checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "uanops-app"
-version = "0.1.35"
+version = "0.1.39"
 dependencies = [
  "alacritty_terminal",
  "embed-resource",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "uanops-core"
-version = "0.1.35"
+version = "0.1.39"
 dependencies = [
  "flate2",
  "libc",

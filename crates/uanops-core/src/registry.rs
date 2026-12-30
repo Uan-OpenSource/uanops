@@ -141,6 +141,9 @@ pub struct Project {
     /// How its updates are checked, where that is not what UanOps finds by itself.
     #[serde(default, skip_serializing_if = "Checking::is_plain")]
     pub checking: Checking,
+    /// Findings about its overrides that are false, as the person says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub false_alarms: Vec<crate::alarms::Mark>,
     /// Added to its server's environment, over `.env` files. Values may be secrets: show names only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -285,7 +288,7 @@ pub fn import(old: &str, host: &HostId, into: &mut Registry) -> Result<Imported,
         report.added.push(p.id.clone());
         next.push(Project {
             id: p.id, name: p.name, description: p.description, host: host.clone(), path: p.path, port: p.port,
-            category: p.category, scripts: p.scripts, rules: Default::default(), builds: Default::default(), build_rule: None, holds: p.holds, gates: p.plugins.into_iter().filter(|(_, g)| g.enabled).map(|(id, _)| id).collect(), github: p.github, autostart: p.autostart, restart_on_crash: false, pull_on_start: false, not_on_vercel: false, health_url: None, prepare: Default::default(), checking: Default::default(), env: BTreeMap::new(),
+            category: p.category, scripts: p.scripts, rules: Default::default(), builds: Default::default(), build_rule: None, holds: p.holds, gates: p.plugins.into_iter().filter(|(_, g)| g.enabled).map(|(id, _)| id).collect(), github: p.github, autostart: p.autostart, restart_on_crash: false, pull_on_start: false, not_on_vercel: false, health_url: None, prepare: Default::default(), checking: Default::default(), false_alarms: Vec::new(), env: BTreeMap::new(),
         });
     }
     *into = next;

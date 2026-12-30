@@ -36,11 +36,28 @@ pub enum Pack {
     Make { folder: String, leave: Vec<String>, about: Vec<(String, String)>, to: String },
     /// One of the texts, without reading the rest. `String`
     Read { file: String, name: String },
+    /// Those of these files at the top of the project that are in it and are text. `BTreeMap<String, String>`
+    Texts { file: String, names: Vec<String> },
     /// Compares every file in it with its checksum. [`Made`]
     Check { file: String },
     /// `to` must be new or empty. [`Unpacked`]
     Unpack { file: String, to: String },
+    /// What in a folder is not exactly what the file holds, or is only there. `leave` as when it was made. With `all` also
+    /// what is only in the file. `Vec<String>`
+    Differs { file: String, folder: String, leave: Vec<String>, all: bool },
+    /// Where these paths really are, without links. One that is not there stays as it is. `Vec<String>`
+    Real { paths: Vec<String> },
+    /// Gives a folder the name with [`ASIDE`] behind it, in one step or not at all.
+    Aside { folder: String },
+    /// Undoes that. `folder` is the first name in both. Fine when the folder has its name already, and nothing has the other.
+    Back { folder: String },
+    /// Of a file, in bytes; None when it is not there. `Option<u64>`
+    Length { file: String },
+    /// Deletes the folder that was set aside, without following links. One that is gone is fine.
+    Clear { folder: String },
 }
+/// Behind the name of a folder that is being archived. Nothing without it is ever deleted by [`Pack::Clear`].
+pub const ASIDE: &str = ".uanops-archiving";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Weight {
@@ -52,6 +69,9 @@ pub struct Weight {
     pub odd: Vec<String>,
     /// Links that lead out of the folder. Only where they lead is saved, and restoring leaves them out.
     pub out: Vec<String>,
+    /// Folders in it that are really on another disk or elsewhere on this one. Deleting the project would empty them there.
+    #[serde(default)]
+    pub mounts: Vec<String>,
     /// Repositories further down whose commits are in another folder.
     pub apart: Vec<String>,
 }
@@ -113,8 +133,30 @@ fn done(what: &Pack, cancel: &Cancel) -> Result<Value, String> {
         Pack::Weigh { folder, leave } => json!(weigh(Path::new(folder), leave, cancel)?),
         Pack::Make { folder, leave, about, to } => json!(make(Path::new(folder), leave, about, Path::new(to), cancel)?),
         Pack::Read { file, name } => json!(text(Path::new(file), name)?),
+        Pack::Texts { file, names } => {
+            let mut out = BTreeMap::new();
+            through(Path::new(file), cancel, &mut |path, kind, size, _, from| {
+                if matches!(kind, Kind::File) && size <= TEXT && names.iter().any(|n| n == path) {
+                    let mut all = Vec::new();
+                    from.read_to_end(&mut all).map_err(bad)?;
+                    if let Ok(t) = String::from_utf8(all) { out.insert(path.to_string(), t); }
+                }
+                Ok(())
+            })?;
+            json!(out)
+        }
         Pack::Check { file } => json!(check(Path::new(file), cancel)?),
         Pack::Unpack { file, to } => json!(unpack(Path::new(file), Path::new(to), cancel)?),
+        Pack::Differs { file, folder, leave, all } => json!(differs(Path::new(file), Path::new(folder), leave, *all, cancel)?),
+        Pack::Real { paths } => json!(paths.iter().map(|p| Path::new(p).canonicalize().map_or(p.clone(), |r| r.display().to_string())).collect::<Vec<_>>()),
+        Pack::Length { file } => match std::fs::metadata(file) {
+            Ok(m) => json!(Some(m.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!(None::<u64>),
+            Err(e) => return Err(says(Path::new(file))(e)),
+        },
+        Pack::Aside { folder } => json!(aside(folder)?),
+        Pack::Back { folder } => json!(put_back(folder)?),
+        Pack::Clear { folder } => json!(clear(&aside_of(folder))?),
     })
 }
 
@@ -183,7 +225,7 @@ fn weigh(folder: &Path, leave: &[String], cancel: &Cancel) -> Result<Weight, Str
         let to = std::fs::read_to_string(&f.at).ok().and_then(|t| t.strip_prefix("gitdir:").map(|t| t.trim().to_string()));
         !matches!(f.kind, Kind::File) || to.is_none_or(|to| !stays(folder, &f.path, &to))
     }).map(|f| f.path.trim_end_matches("/.git").to_string()).collect();
-    Ok(Weight { files: files.len() as u64, bytes: files.iter().map(|f| f.size).sum(), env, odd, out, apart })
+    Ok(Weight { files: files.len() as u64, bytes: files.iter().map(|f| f.size).sum(), env, odd, out, apart, mounts: mounts(folder)? })
 }
 
 /// Notes what goes through it.
@@ -304,6 +346,9 @@ fn make(folder: &Path, leave: &[String], about: &[(String, String)], to: &Path, 
     if made.is_err() {
         let _ = gone(&part);
     }
+    // Its name has to outlast a power cut too: the project may be deleted next.
+    #[cfg(unix)]
+    let _ = File::open(&real).and_then(|d| d.sync_all());
     made
 }
 
@@ -343,11 +388,14 @@ fn write(all: &[Found], about: &[(String, String)], mut out: Out, cancel: &Cance
 }
 /// Err when the folder is not as it was. A commit made meanwhile would leave half of itself in the file.
 fn same(folder: &Path, leave: &[String], all: &[Found], cancel: &Cancel) -> Result<(), String> {
+    let other = moved(folder, leave, all, cancel)?;
+    if other.is_empty() { Ok(()) } else { Err(changed(&other)) }
+}
+fn moved(folder: &Path, leave: &[String], all: &[Found], cancel: &Cancel) -> Result<Vec<String>, String> {
     let after = walk(folder, leave, cancel)?.0;
     let key = |f: &Found| (f.path.clone(), f.size, matches!(f.kind, Kind::File).then_some(f.time));
     let (before, after): (BTreeSet<_>, BTreeSet<_>) = (all.iter().map(key).collect(), after.iter().map(key).collect());
-    let other: Vec<String> = before.symmetric_difference(&after).map(|k| k.0.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-    if other.is_empty() { Ok(()) } else { Err(changed(&other)) }
+    Ok(before.symmetric_difference(&after).map(|k| k.0.clone()).collect::<BTreeSet<_>>().into_iter().collect())
 }
 fn changed(paths: &[String]) -> String {
     let more = if paths.len() > 3 { format!(" and {} more", paths.len() - 3) } else { String::new() };
@@ -483,6 +531,10 @@ type Each<'a> = &'a mut dyn FnMut(&str, &Kind, u64, u32, &mut dyn Read) -> Resul
 /// Goes through all of a file: `each` gets the entries of the project, and what it leaves is read all the same. Returns the
 /// files, which are those that were saved.
 fn through(file: &Path, cancel: &Cancel, each: Each) -> Result<Vec<Listed>, String> {
+    all_through(file, cancel, each).map(|x| x.0)
+}
+/// The files, and then the folders and links.
+fn all_through(file: &Path, cancel: &Cancel, each: Each) -> Result<(Vec<Listed>, Vec<Listed>), String> {
     let (mut seen, mut names, mut list) = (BTreeMap::new(), HashSet::new(), None);
     let mut others = BTreeMap::new();
     entries(file, &mut |e| {
@@ -524,7 +576,171 @@ fn through(file: &Path, cancel: &Cancel, each: Each) -> Result<Vec<Listed>, Stri
     }
     match list.iter().find(|l| seen.get(&l.path).is_none_or(|(size, sha, mode)| (*size, sha) != (l.size, &l.sha256) || l.mode.is_some_and(|m| m != *mode))) {
         Some(l) => Err(format!("{BAD}: {} is not what was saved", l.path)),
-        None => Ok(list),
+        None => Ok((list, rest)),
+    }
+}
+
+fn differs(file: &Path, folder: &Path, leave: &[String], complete: bool, cancel: &Cancel) -> Result<Vec<String>, String> {
+    let (files, rest) = all_through(file, cancel, &mut |_, _, _, _, _| Ok(()))?;
+    let mut saved: BTreeMap<String, Listed> = files.into_iter().chain(rest).map(|l| (l.path.clone(), l)).collect();
+    let (all, mut out) = walk(folder, leave, cancel)?;
+    for f in &all {
+        let same = match (saved.remove(&f.path), &f.kind) {
+            (Some(l), Kind::Folder) => l.folder,
+            (Some(l), Kind::Link(to)) => l.link.as_ref() == Some(to),
+            (Some(l), Kind::File) => l.link.is_none() && !l.folder && l.size == f.size && {
+                let mut from = Through::new(File::open(&f.at).map_err(says(&f.at))?, cancel);
+                std::io::copy(&mut from, &mut std::io::sink()).map_err(says(&f.at))?;
+                from.sha.done() == l.sha256
+            },
+            (None, _) => false,
+        };
+        if !same {
+            out.push(f.path.clone());
+        }
+    }
+    if complete {
+        out.extend(saved.into_keys());
+    }
+    // Comparing takes a while, in which a program that works in the folder can still write.
+    out.extend(moved(folder, leave, &all, cancel)?);
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+fn aside_of(folder: &str) -> PathBuf {
+    PathBuf::from(format!("{}{ASIDE}", folder.trim_end_matches(['/', '\\'])))
+}
+/// Only a real folder of a project: never a link, a disk, or one that the person or UanOps itself lives in.
+fn aside(folder: &str) -> Result<(), String> {
+    let path = Path::new(folder);
+    let m = std::fs::symlink_metadata(path).map_err(says(path))?;
+    if m.is_symlink() || !m.is_dir() {
+        return Err(format!("{folder} is a link to another folder, so it is not removed"));
+    }
+    let real = path.canonicalize().map_err(says(path))?;
+    let lives = [std::env::home_dir(), std::env::current_exe().ok(), crate::store::data_dir().ok()];
+    if real.parent().is_none() || path.file_name().is_none() || lives.into_iter().flatten().any(|l| l.canonicalize().unwrap_or(l).starts_with(&real)) {
+        return Err(format!("{folder} holds more than a project, so it is not removed"));
+    }
+    unmounted(path)?;
+    rename(path, &aside_of(folder))
+}
+fn put_back(folder: &str) -> Result<(), String> {
+    let (path, aside) = (Path::new(folder), aside_of(folder));
+    match (there(path)?, there(&aside)?) {
+        (false, true) => rename(&aside, path),
+        (true, false) => Ok(()),
+        (true, true) => Err(format!("both {folder} and {} are there. Look which one you need, move the other elsewhere, then try again", aside.display())),
+        (false, false) => Err(format!("neither {folder} nor {} is there. If they are on a disk that is not connected, connect it first", aside.display())),
+    }
+}
+fn there(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(says(path)(e)),
+    }
+}
+fn unmounted(folder: &Path) -> Result<(), String> {
+    match mounts(folder)?.first() {
+        Some(m) => Err(format!("{m} in it is really somewhere else, and would be emptied there. Unmount it first")),
+        None => Ok(()),
+    }
+}
+/// Below a folder, or the folder itself. On Windows such a folder is like a link, which nothing here follows.
+#[cfg(target_os = "linux")]
+fn mounts(folder: &Path) -> Result<Vec<String>, String> {
+    let from = Path::new("/proc/self/mountinfo");
+    let root = folder.canonicalize().map_err(says(folder))?;
+    Ok(mounted(&std::fs::read_to_string(from).map_err(says(from))?, &root))
+}
+/// The fifth word is where it is, with spaces and such as `\040`.
+#[cfg(target_os = "linux")]
+fn mounted(info: &str, root: &Path) -> Vec<String> {
+    use std::os::unix::ffi::OsStringExt;
+    info.lines().filter_map(|l| l.split(' ').nth(4)).filter_map(|word| {
+        let (mut out, mut rest) = (Vec::new(), word.as_bytes());
+        while let Some((&c, more)) = rest.split_first() {
+            let code = (c == b'\\').then(|| more.get(..3)).flatten().and_then(|d| std::str::from_utf8(d).ok()).and_then(|d| u8::from_str_radix(d, 8).ok());
+            out.push(code.unwrap_or(c));
+            rest = if code.is_some() { &more[3..] } else { more };
+        }
+        let at = PathBuf::from(std::ffi::OsString::from_vec(out));
+        at.starts_with(root).then(|| at.display().to_string())
+    }).collect()
+}
+/// A Mac has no folder that is mounted from the same disk, so another disk says it.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn mounts(folder: &Path) -> Result<Vec<String>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let disk = std::fs::metadata(folder).map_err(says(folder))?.dev();
+    let (mut out, mut todo) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(&dir).map_err(says(&dir))? {
+            let at = e.map_err(says(&dir))?.path();
+            let m = std::fs::symlink_metadata(&at).map_err(says(&at))?;
+            if m.is_dir() {
+                if m.dev() == disk { todo.push(at) } else { out.push(at.display().to_string()) }
+            }
+        }
+    }
+    Ok(out)
+}
+#[cfg(not(unix))]
+fn mounts(_: &Path) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(format!("{} is there already", to.display()));
+    }
+    // On Windows a virus scanner can hold a file in it for a moment.
+    let mut tries = if cfg!(windows) { 10 } else { 0 };
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if tries == 0 => return Err(format!("{}: {e}. Something may still be using it", from.display())),
+            Err(_) => tries -= 1,
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+fn clear(aside: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(aside) {
+        // Without the folder around it, the disk is gone and not what was on it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && aside.parent().is_some_and(Path::is_dir) => return Ok(()),
+        Err(e) => return Err(says(aside)(e)),
+        Ok(m) if m.is_symlink() || !m.is_dir() => return Err(format!("{} is not the folder that was set aside", aside.display())),
+        Ok(_) => {}
+    }
+    unmounted(aside)?;
+    // What is write-protected goes too, but only after the plain way did not do.
+    gone(aside).or_else(|_| {
+        loosen(aside);
+        gone(aside)
+    }).map_err(says(aside))
+}
+/// Links are left alone: changing one changes what it leads to.
+fn loosen(dir: &Path) {
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if m.is_symlink() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            let mut p = m.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            p.set_readonly(false);
+            let _ = std::fs::set_permissions(e.path(), p);
+        }
+        if m.is_dir() {
+            loosen(&e.path());
+        }
     }
 }
 
@@ -754,6 +970,14 @@ mod tests {
             tar.append(&h, if link { &b""[..] } else { data.as_bytes() }).unwrap();
         }
         tar.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sees_what_is_mounted_in_a_folder() {
+        let info = "36 35 98:0 / / rw - ext4 /dev/sda rw\n40 36 98:0 /x /work/my\\040shop/data rw - ext4 /dev/sda rw\n41 36 98:0 /x /work/my\\040shop-2 rw - ext4 /dev/sda rw\n";
+        assert_eq!(mounted(info, Path::new("/work/my shop")), ["/work/my shop/data"]);
+        assert!(mounted(info, Path::new("/work/my shop/data/deeper")).is_empty());
     }
 
     #[test]

@@ -2,6 +2,56 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
+## 0.1.39 - 2026-12-29
+
+### Added
+- **Archive** asks whether the project's site is online before anything is deleted, and looks for itself when the folder is linked to Vercel. One that stays online is watched: its packages are looked up in npm's list of known vulnerabilities as often as scans are made, or daily when they are turned off. **Archived** on Projects shows what is known, and the dashboard and notifications tell of new ones. For projects archived with 0.1.37 or 0.1.38 it asks now. As commands: `--offline` and `--keep-online` with `uanops projects archive`, and `uanops projects archived check`, `offline` and `online`.
+
+### Fixed
+- **Fix** for overrides no longer fails because a new version is still held back by Safe Chain. A package that already fits is left alone, and otherwise UanOps takes the newest version that is old enough. An override for which there is none waits, and the others are fixed.
+- When Safe Chain stops one of these after all, UanOps says so instead of showing the package manager's error.
+
+## 0.1.38 - 2026-12-29
+
+### Added
+- **Check which are still needed** on a project's Security tab: UanOps leaves out each override on a copy and says which still keep a known vulnerability out. **Remove** takes out those you tick, with your checks before and after, and puts everything back if a vulnerability returns. For npm and pnpm. Also as `uanops patches needed`.
+- **False alarm** on a finding about an override: it no longer counts and is not fixed, until the override, the versions or the finding change. UanOps shows what speaks for and against it, says when it is certainly false, and makes a report for the makers of CVE Lite that you read and send yourself.
+
+- A newer version of a security tool that is not two days old yet is shown, on the dashboard and in **Settings**, with the day it is offered. **Install … now** does not wait, and asks first. Also as `uanops tools update <id> --now`.
+- UanOps looks for newer security tools every day while it is open, not only when it starts.
+- With Safe Chain installed, an update of CVE Lite or of Safe Chain itself is compared with Aikido's list of known malware before anything is downloaded.
+
+### Fixed
+- Pages no longer slide in from the page before. On the way from a project to **Projects**, its name passed over **Add project** for a moment, and a press then opened the project again.
+- **Settings** no longer says that the security tools are up to date when a newer version is out but too new to be offered.
+- **Fix** no longer tries to apply an override that already holds, such as `minimatch@^10` next to an older `minimatch` it is not about, or one written as `^6.3.2`.
+- When a registry wants a login that is not there, UanOps says which variable `.npmrc` asks for and where to set it, and does not begin the update. The same when an install is refused. With pnpm, going back no longer needs that registry when nothing was changed yet. If going back does fail, the project says why, instead of "UanOps closed".
+
+## 0.1.37 - 2026-12-29
+
+### Added
+- Why a scan is **Incomplete** can be copied, in **Packages** and **Security** of a project.
+- **Archive** on a project's Overview puts a finished project away: one checked file with everything in it, and its folder is deleted. Every file is compared with the archive before anything goes, and it asks twice. **Archived** on Projects shows where the files are and restores them. If archiving is cut off, UanOps says so at the next start and lets you put the folder back or finish. Also as `uanops projects archive` and `archived`.
+- **Back up** warns about more places where a backup is easily lost: inside WSL, and folders that sync, such as OneDrive.
+- **Turn off for all** in **Settings** turns Safe Chain off in every project at once. It asks first.
+
+### Fixed
+- Why a scan is **Incomplete** is shown in full, no longer cut off at the end of the line.
+- Uninstalling on Windows no longer leaves `uanops.exe` behind without a word. It tries for ten seconds, and if another program still holds on to the file, it says so and UanOps stays in the list of apps to remove later.
+
+## 0.1.36 - 2026-12-29
+
+### Added
+- **Back up** suggests pushing first when there are commits that are not pushed, and leads to the Git tab. The backup can go on without it.
+
+### Fixed
+- **Packages** shows at once which updates Safe Chain, or Yarn itself, still holds back for being too new, and for how long. Before, you only learned it by trying the update. When it can go to an older version for now, it says which one. The same in `uanops patches list` and for assistants.
+- **Back up**, **Look at it** and **Restore** stay where they are when a message appears. What UanOps has to say now comes below the buttons, and choosing another folder no longer takes the form away for a moment.
+- A backup of a project without `.env` files or variables says so, instead of saying that they are in it.
+
+### Changed
+- Checksums are in one file, `SHA256SUMS`. The `.sha256` file for each package is gone, because GitHub shows the checksum beside every download.
+
 ## 0.1.35 - 2026-12-29
 
 ### Fixed

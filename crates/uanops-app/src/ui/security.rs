@@ -206,7 +206,7 @@ fn coverage(s: &State, p: &Pal) -> El {
             Some(doing) => body(*doing, p.muted),
             None if lacking && s.scanning.is_none() => link(format!("install-{}", tool.id), "Install", p).on_press(move |s: &mut State| install_tool(s, tool)),
             None if lacking => body("Not installed", p.muted),
-            None if on < s.apps.len() => link(format!("all-{}", tool.id), "Turn on for all", p).on_press(move |s: &mut State| gate_all(s, tool.id)),
+            None if on < s.apps.len() => link(format!("all-{}", tool.id), "Turn on for all", p).on_press(move |s: &mut State| gate_all(s, tool.id, true)),
             None => body(count(on, "project", "projects"), p.text),
         };
         let warn = lacking && on > 0;
@@ -251,7 +251,7 @@ impl Rule<'_> {
 fn rules(s: &State) -> Vec<Rule<'_>> {
     let mut out: Vec<Rule> = Vec::new();
     for (i, a) in s.apps.iter().enumerate() {
-        for h in super::safety::notes(s, s.scans.get(&a.id).and_then(|r| r.as_ref().ok())) {
+        for h in super::safety::notes(s, a, s.scans.get(&a.id).and_then(|r| r.as_ref().ok())) {
             let at = match out.iter().position(|r| r.first.rule == h.rule) {
                 Some(at) => at,
                 None => {

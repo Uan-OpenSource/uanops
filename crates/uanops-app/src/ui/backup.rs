@@ -6,6 +6,7 @@ use super::live::count;
 use super::*;
 use crate::live::{discard_restored, keep_restored, look_at_backup, make_backup, open_backup, read_backup, reinstall, restore_backup};
 use rune::{FileDialogOptions, TextEdit, Tx};
+use uanops_core::archive::{Archived, Step};
 use uanops_core::backup::{About, Look, Unlisted};
 use uanops_core::host::Cancel;
 use uanops_core::registry::HostId;
@@ -17,6 +18,16 @@ pub struct Backups {
     pub form: Option<Form>,
     pub restore: Option<Restore>,
     pub back: Option<Back>,
+    /// None until they were read.
+    pub archives: Option<Result<Vec<(Archived, uanops_core::archive::State)>, String>>,
+    /// A look at them is under way.
+    pub looking: bool,
+    /// It is known, and was said, whether one was cut off before UanOps opened.
+    pub told: bool,
+    /// The one that is put back or finished now.
+    pub settling: Option<u64>,
+    /// What a field edits when its form has just gone.
+    pub nowhere: TextEdit,
 }
 
 /// A project that was just brought back.
@@ -36,6 +47,15 @@ pub struct Form {
     pub zip: bool,
     pub free: bool,
     pub whole: bool,
+    /// Its folder goes afterwards, and the project leaves the list.
+    pub archive: bool,
+    /// What links outside lead to need not be in it.
+    pub links: bool,
+    /// Whether its site is online, as the person says, and where.
+    pub online: Option<bool>,
+    pub address: TextEdit,
+    /// How far archiving is.
+    pub step: Option<Step>,
     pub look: Option<Look>,
     /// Counts the looks, so that an old answer is not taken for the last one.
     pub asked: u64,
@@ -98,22 +118,24 @@ pub(super) fn side(s: &State, i: usize, p: &Pal) -> Option<El> {
     let other = s.backup.form.as_ref().is_some_and(|f| matches!(f.stage, Stage::Working(_)));
     Some(panel("Backup", "", p).child(col().px(14.0).pb(14.0).gap(10.0).items_start()
         .child(body("One file with everything, also what is not committed or pushed.", p.muted).w(310.0).wrap())
-        .child(if other { body("Another project is being backed up.", p.muted) } else { link("back-up".into(), "Back up", p).on_press(move |s: &mut State| open_backup(s, i)) })))
+        .child(if other { body("Another project is being backed up.", p.muted) } else { 
+            row().gap(14.0).child(link("back-up".into(), "Back up", p).on_press(move |s: &mut State| open_backup(s, i))).child(archive::begin(i, p)) })
+        .child(body("Archive does the same, then deletes the folder. You can restore it whenever you want.", p.muted).w(310.0).wrap())))
 }
 
-fn tick(key: &str, label: &str, on: bool, p: &Pal, go: fn(&mut State)) -> El {
+pub(super) fn tick(key: &str, label: &str, on: bool, p: &Pal, go: fn(&mut State)) -> El {
     row().gap(10.0).items_center().child(checkbox(key.into(), label.into(), on.then_some(8.0), p).on_press(move |s: &mut State| go(s))).child(body(label, p.text))
 }
-fn fact(name: &str, value: String, color: Color, p: &Pal) -> El {
+pub(super) fn fact(name: &str, value: String, color: Color, p: &Pal) -> El {
     row().gap(12.0).items_start().child(body(name, p.muted).w(130.0)).child(body(value, color).w(0.0).grow(1.0).shrink().wrap())
 }
 /// The first few, and how many more.
-fn some(all: &[String]) -> String {
+pub(super) fn some(all: &[String]) -> String {
     const MOST: usize = 6;
     let more = if all.len() > MOST { format!(" and {} more", all.len() - MOST) } else { String::new() };
     format!("{}{more}", all[..all.len().min(MOST)].join(", "))
 }
-fn wait(what: &str, p: &Pal) -> El {
+pub(super) fn wait(what: &str, p: &Pal) -> El {
     row().gap(10.0).items_center().child(spinner(p)).child(body(what, p.text))
 }
 
@@ -124,15 +146,24 @@ pub(super) fn view(s: &State, i: usize, p: &Pal) -> Option<El> {
         return Some(brought_back(s, i, b, p));
     }
     let f = s.backup.form.as_ref().filter(|f| f.id == x.id)?;
-    let out = panel("Back up", "", p).key("backup");
+    let out = panel(if f.archive { "Archive" } else { "Back up" }, "", p).key("backup");
     let mut card = col().px(14.0).pb(14.0).gap(12.0);
     let problem = f.problem.as_ref().map(|e| body(crate::live::capital(e), p.bad).wrap());
+    // Another look, for another folder: the form stays where it is meanwhile.
+    let again = matches!(f.stage, Stage::Looking) && f.look.as_ref().is_some_and(|l| l.around.is_none());
     let cancel = |label: &str| secondary("backup-cancel", label, p).on_press(|s: &mut State| s.backup.form = None);
     match &f.stage {
-        Stage::Looking => return Some(out.child(card.child(row().gap(16.0).items_center().child(wait("Looking at what is in it", p)).child(cancel("Cancel"))))),
+        Stage::Looking if !again => return Some(out.child(card.child(row().gap(16.0).items_center().child(wait("Looking at what is in it", p)).child(cancel("Cancel"))))),
         Stage::Working(c) => {
             let c = c.clone();
             let stopping = c.is_set();
+            if f.archive {
+                // From here on it is as good as done, and stopping would only leave half a folder.
+                let late = matches!(f.step, Some(Step::Leaving | Step::Clearing));
+                return Some(out.child(card.child(wait(if stopping && !late { "Stopping" } else { f.step.unwrap_or(Step::Saving).text() }, p))
+                    .child(body("You can go on working elsewhere in UanOps. Do not change this project's files meanwhile.", p.muted).wrap())
+                    .children((!stopping && !late).then(|| row().child(secondary("backup-stop", "Stop", p).on_press(move |_: &mut State| c.cancel()))))));
+            }
             return Some(out.child(card.child(wait(if stopping { "Stopping" } else { "Saving, and reading the file back to compare it" }, p))
                 .child(body("You can go on working elsewhere in UanOps. Do not change this project's files meanwhile.", p.muted).wrap())
                 .children((!stopping).then(|| row().child(secondary("backup-stop", "Stop", p).on_press(move |_: &mut State| c.cancel()))))));
@@ -147,7 +178,7 @@ pub(super) fn view(s: &State, i: usize, p: &Pal) -> Option<El> {
             };
             return Some(out.child(card.child(row().gap(8.0).child({ let file = file.clone(); super::copy::copy("copy-backup", s, "Copy path", "Copy the path of the backup", p, move |_| file.clone()) }).child(secondary("backup-done", "Done", p).on_press(|s: &mut State| s.backup.form = None)))));
         }
-        Stage::Ready => {}
+        Stage::Looking | Stage::Ready => {}
     }
     let Some(l) = &f.look else {
         return Some(out.child(card.children(problem).child(row().gap(8.0).child(secondary("backup-again", "Try again", p).on_press(look_at_backup)).child(cancel("Cancel")))));
@@ -159,13 +190,22 @@ pub(super) fn view(s: &State, i: usize, p: &Pal) -> Option<El> {
                 look_at_backup(s);
             })).child(cancel("Cancel")))));
     }
+    if f.archive && !l.blocks.is_empty() {
+        return Some(out.child(card.child(archive::blocked(l, p)).children(problem)
+            .child(row().gap(8.0).items_center().child(archive::again(p)).child(cancel("Cancel")).children(again.then(|| wait("Looking again", p))))));
+    }
     card = card.child(col().gap(6.0)
         .child(fact("Only here", if l.only_here.is_empty() { "Nothing that Git knows of. All commits are pushed, and no file is changed. Files that Git ignores are not looked at.".into() } else { crate::live::capital(&l.only_here.join(", ")) }, if l.only_here.is_empty() { p.text } else { p.warn }, p))
-        .child(fact("In the backup", format!("{}, {} before it is packed", count(l.files as usize, "file", "files"), size(l.bytes / 1024)), p.text, p))
+        .child(fact(if f.archive { "In the archive" } else { "In the backup" }, format!("{}, {} before it is packed", count(l.files as usize, "file", "files"), size(l.bytes / 1024)), p.text, p))
         .children((!l.left_out.is_empty()).then(|| fact("Left out", format!("{}, which can be made again: {}", size(l.left_kb), some(&l.left_out)), p.text, p)))
         .children(f.whole.then(|| fact("Folder", l.folder.clone(), p.text, p))));
+    if l.to_push > 0 {
+        card = card.child(row().gap(12.0).items_center()
+            .child(body(format!("Push {} first, then your code is safe on the remote too. You can also go on without.", if l.to_push == 1 { "it" } else { "them" }), p.text).shrink().wrap())
+            .child(link("backup-push".into(), "Go to Git", p).on_press(|s: &mut State| s.tab = super::project::GIT)));
+    }
     card = card.child(row().gap(8.0).items_end()
-        .child(field("backup-to", "Folder for the backup", if cfg!(windows) { r"D:\Backups" } else { "~/Backups" }, &f.to, to, look_at_backup, p).w(0.0).grow(1.0).shrink())
+        .child(field("backup-to", if f.archive { "Folder for the archive" } else { "Folder for the backup" }, if cfg!(windows) { r"D:\Backups" } else { "~/Backups" }, &f.to, to, look_at_backup, p).w(0.0).grow(1.0).shrink())
         .child(secondary("backup-browse", "Browse", p).h(34.0).on_press(|_: &mut State, tx: &mut Tx| pick_folder(tx, "Choose the folder for the backup", None, |s, r| {
             let Some(f) = form(s) else { return };
             match r {
@@ -179,6 +219,13 @@ pub(super) fn view(s: &State, i: usize, p: &Pal) -> Option<El> {
     let mut kind = row().gap(8.0).role("radiogroup").label("Format");
     for (key, name, zip) in [("backup-tar", ".tar.gz", false), ("backup-zip", ".zip", true)] {
         kind = kind.child(choice(key.into(), name, f.zip == zip, p).h(28.0).on_press(move |s: &mut State| if let Some(f) = form(s) { f.zip = zip }));
+    }
+    if f.archive {
+        let warnings = l.warnings.iter().map(|w| body(format!("{w}."), p.warn).wrap());
+        return Some(out.child(card.child(kind).child(archive::facts(f, l, p)).children(l.site.as_ref().map(|x| archive::site(f, l, x, p)))
+            .child(row().gap(8.0).items_center().child(archive::go(s, f, l, p)).child(cancel("Cancel")).children(again.then(|| wait("Looking again", p))))
+            .children(problem).children(warnings)
+            .child(body("This is often the only copy left. Keep it on an external drive, or keep a second copy somewhere else.", p.muted).wrap())));
     }
     let mut ticks = col().gap(8.0);
     let secret: Vec<String> = l.env.iter().cloned().chain((!l.vars.is_empty()).then(|| format!("{} set in UanOps", some(&l.vars)))).collect();
@@ -194,8 +241,11 @@ pub(super) fn view(s: &State, i: usize, p: &Pal) -> Option<El> {
         });
     }
     let warnings = l.warnings.iter().map(|w| body(format!("{w}."), p.warn).wrap());
-    Some(out.child(card.child(kind).child(ticks).children(warnings).children(problem)
-        .child(row().gap(8.0).child(primary("backup-go", "Back up").on_press(make_backup)).child(cancel("Cancel")))))
+    let go = if again { steady("backup-go", "Back up", 88.0, false, p, |_| {}) } else { primary("backup-go", "Back up").px(0.0).w(88.0).min_w(88.0).on_press(make_backup) };
+    // What is said after another look comes below the buttons, so that they do not move away from under the pointer.
+    Some(out.child(card.child(kind).child(ticks)
+        .child(row().gap(8.0).items_center().child(go).child(cancel("Cancel")).children(again.then(|| wait("Looking again", p))))
+        .children(problem).children(warnings)))
 }
 
 fn brought_back(s: &State, i: usize, b: &Back, p: &Pal) -> El {
@@ -225,11 +275,11 @@ pub(super) fn restoring(s: &State, r: &Restore, p: &Pal) -> El {
             .child(body("These run when Git or UanOps works with the project, or when you start it. That is normal if you set them up yourself. Do not keep it if the backup came from someone else and you do not know them.", p.text).wrap())
             .children(u.starts.iter().map(|x| t(x.clone(), inter(12.5, 400.0), p.muted).wrap()))
             .child(tick("trust-backup", "I trust this backup", ok, p, |s| if let Some(r) = &mut s.backup.restore { r.trust = !r.trust })))
-            .children(problem)
             .child(match &r.busy {
                 Some((doing, _)) => wait(doing, p),
                 None => row().gap(8.0).child(primary("restore-keep", "Add project").on_press(keep_restored)).child(sure(s, "restore-discard".into(), "Delete what was restored", "Really delete it?", p, discard_restored)),
-            });
+            })
+            .children(problem);
     }
     let half = |e: El| e.w(0.0).grow(1.0).shrink();
     out = out.child(row().gap(8.0).items_end()
@@ -252,13 +302,19 @@ pub(super) fn restoring(s: &State, r: &Restore, p: &Pal) -> El {
         None => s.backup.restore = None,
     });
     let Some(a) = &r.about else {
-        return out.children(problem).child(row().gap(12.0).items_center().child(match &r.busy { Some((doing, _)) => wait(doing, p), None => primary("restore-read", "Look at it").on_press(read_backup) }).child(stop()));
+        return out.child(row().gap(12.0).items_center().child(match &r.busy { Some((doing, _)) => wait(doing, p), None => primary("restore-read", "Look at it").on_press(read_backup) }).child(stop())).children(problem);
     };
     out = out.child(col().key("about-backup").gap(6.0).px(14.0).py(12.0).radius(6.0).border(1.0, p.line)
         .child(t(a.project.name.clone(), STRONG, p.text))
         .child(fact("Made", format!("{}, by UanOps {}", super::live::ago(a.made_ms), a.uanops), p.text, p))
         .child(fact("Holds", format!("{}, {}", count(a.files as usize, "file", "files"), size(a.bytes / 1024)), p.text, p))
-        .child(fact("Variables", if a.env { "With files such as .env" } else { "Left out when it was made" }.into(), p.text, p))
+        .child(fact("Variables", match (a.any_env, a.env) {
+            (Some(false), _) => "The project had none",
+            (_, false) => "Left out when it was made",
+            (Some(true), true) => "In it, so keep it where only you can read it",
+            // Up to 0.1.35 a backup did not say whether there were any.
+            (None, true) => "In it, if the project had any",
+        }.into(), p.text, p))
         .children((!a.programs.is_empty()).then(|| fact("Used with", a.programs.join(", "), p.text, p)))
         .children((!a.inside.is_empty()).then(|| fact("Project", format!("In {} of the repository, which is restored as a whole", a.inside), p.text, p))))
         .child(row().gap(8.0).items_end().child(half(field("restore-to", "Folder for the project, new or empty", if cfg!(windows) && s.add.host == HostId::Local { r"C:\Projects\shop" } else { "~/Projects/shop" }, &r.to,
@@ -266,6 +322,7 @@ pub(super) fn restoring(s: &State, r: &Restore, p: &Pal) -> El {
             .child(secondary("restore-browse", "Browse", p).h(34.0).on_press(|s: &mut State, tx: &mut Tx| pick_folder(tx, "Choose a new or empty folder", begin(&s.add.host), |s, picked| if let Some(r) = &mut s.backup.restore {
                 match picked { Ok(path) => r.to = TextEdit::new(path), Err(e) => r.problem = Some(e) }
             }))));
-    out.children(problem).child(row().gap(12.0).items_center().child(match &r.busy { Some((doing, _)) => wait(doing, p), None => primary("restore-go", "Restore").on_press(restore_backup) }).child(stop()))
+    out.child(row().gap(12.0).items_center().child(match &r.busy { Some((doing, _)) => wait(doing, p), None => primary("restore-go", "Restore").on_press(restore_backup) }).child(stop()))
+        .children(problem)
         .child(t("Nothing outside that folder is changed. Only restore backups you trust.", SMALL, p.muted).wrap())
 }

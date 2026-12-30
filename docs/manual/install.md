@@ -125,7 +125,7 @@ Your projects and settings stay. The helper in WSL is replaced by itself. **Chec
 1. Stop your servers in UanOps.
 2. In **Settings**, turn off **Also while UanOps is closed**, if it is on. The uninstaller does this for you.
 3. If you connected Claude Code, run `claude mcp remove --scope user uanops`.
-4. Close UanOps. If you used the installer, remove **UanOps CE** in Windows under **Settings > Apps > Installed apps**. If you used a package, run `sudo apt remove uanops` or `sudo dnf remove uanops`. On a Mac, move UanOps from **Applications** to the Trash. Otherwise delete the program.
+4. Close UanOps. If you used the installer, remove **UanOps CE** in Windows under **Settings > Apps > Installed apps**. If you used a package, run `sudo apt remove uanops` or `sudo dnf remove uanops`. On a Mac, move UanOps from **Applications** to the Trash. Otherwise delete the program. If another program holds on to `uanops.exe`, the uninstaller for Windows says so and leaves UanOps in the list of apps, so you can remove it later.
 5. The uninstaller for Windows asks whether to delete your list, settings and logs too. By hand, that is this data folder:
 
 - Windows: `%APPDATA%\UanOps`

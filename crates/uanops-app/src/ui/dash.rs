@@ -13,6 +13,11 @@ use uanops_core::when;
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
+/// Such as 31 December.
+pub(super) fn date(s: &State, ms: u64) -> String {
+    let (_, month, day) = when::civil(when::day(ms, s.offset_ms));
+    format!("{day} {}", MONTHS[month as usize - 1])
+}
 fn today(s: &State) -> u64 {
     when::day(now_ms(), s.offset_ms)
 }
@@ -93,8 +98,9 @@ fn memory(mb: u32) -> String {
 }
 /// All of them, and those that may not be needed: what CVE Lite says, as on Security, or else those without a reported vulnerability.
 fn overrides(s: &State) -> (usize, usize) {
-    s.scans.values().flatten().fold((0, 0), |(all, quiet), c| {
-        let n = if safety::looked_over(s, c) { safety::notes(s, Some(c)).iter().filter(|h| h.rule == NEEDLESS).count() } else { c.overrides.iter().filter(|o| o.quiet).count() };
+    let scanned = s.apps.iter().filter_map(|x| Some((x, s.scans.get(&x.id)?.as_ref().ok()?)));
+    scanned.fold((0, 0), |(all, quiet), (x, c)| {
+        let n = if safety::looked_over(s, c) { safety::notes(s, x, Some(c)).iter().filter(|h| h.rule == NEEDLESS).count() } else { c.overrides.iter().filter(|o| o.quiet).count() };
         (all + c.overrides.len(), quiet + n)
     })
 }
@@ -143,7 +149,7 @@ fn jobs(s: &State, p: &Pal) -> Vec<Job> {
             add(4, browser::errors(s, x), "Browser", p.warn, x.name.clone(), e, "Logs", Box::new(open(i, project::OUTPUT)));
         }
         match s.patching.waiting(&x.id) {
-            Some(w) if w.stage == Stage::Interrupted => add(1, 2, "Cut short", p.bad, format!("Put {} back", x.name), "An update was stopped halfway".into(), "Review", Box::new(open(i, project::PACKAGES))),
+            Some(w) if w.stage == Stage::Interrupted => add(1, 2, "Cut short", p.bad, format!("Put {} back", x.name), if w.stuck.is_some() { "An update could not be put back" } else { "An update was stopped halfway" }.into(), "Review", Box::new(open(i, project::PACKAGES))),
             Some(w) => match w.doubt() {
                 Some(why) => add(2, 1, "Broken", p.bad, format!("Look at the update of {}", x.name), why, "Review", Box::new(open(i, project::PACKAGES))),
                 None => ready.push((i, w)),
@@ -211,10 +217,20 @@ fn jobs(s: &State, p: &Pal) -> Vec<Job> {
         let (rank, label, color) = if gone { (0, "Missing", p.bad) } else { (6, "Too old", p.warn) };
         add(rank, 0, label, color, what, why, "Settings", page(PREFERENCES));
     }
+    for (rank, what, why) in archive::jobs(s) {
+        let (label, color) = match rank { 3 => ("Critical", p.bad), 4 => ("High", p.warn), _ => ("Archived", p.warn) };
+        add(rank, 1, label, color, what, why, "Look", Box::new(archive::show));
+    }
     let quiet = overrides(s).1;
     for tool in uanops_core::tools::all() {
         if let Some(to) = s.plugins.known.get(tool.id).and_then(|x| x.to.as_ref()) {
             add(9, 0, "Tool", p.muted, format!("Update {} to {to}", tool.name), tool.does.into(), "Settings", page(PREFERENCES));
+        } else if let Some(x) = s.plugins.known.get(tool.id).and_then(|x| x.soon.as_ref()) {
+            add(9, 0, "Tool", p.muted, format!("{} {} is out", tool.name, x.version), {
+                // Short: in a small window there is little room for it.
+                let on = date(s, x.from_ms());
+                format!("Offered {}", &on[..on.find(' ').map_or(on.len(), |n| n + 4)])
+            }, "Settings", page(PREFERENCES));
         }
     }
     // Scans go by it without a word when it is old, so that is said here.

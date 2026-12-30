@@ -4,7 +4,7 @@
 //! What it finds is never kept or shown, only where it is.
 use crate::host::files::{self, Files};
 use crate::host::{Cancel, End, Host, Run};
-use crate::packages::{compare, now_ms};
+use crate::packages::now_ms;
 use crate::project::must;
 use crate::registry::Project;
 use crate::store::Store;
@@ -108,23 +108,20 @@ fn releases(host: &dyn Host, cancel: &Cancel) -> Result<Value, String> {
     }
     serde_json::from_str(&out.stdout).map_err(|_| "GitHub's answer about Gitleaks could not be read".into())
 }
-/// Finished releases that are at least two days old and have this file with a checksum: version, checksum.
-fn known<'a>(list: &'a Value, file: &str, at_ms: u64) -> Vec<(&'a str, &'a str)> {
-    // Most bad versions are found and taken back within days.
-    const OLD: u64 = 48 * 3_600_000;
+/// Finished releases that have this file with a checksum: version, checksum, and when it came out.
+fn known<'a>(list: &'a Value, file: &str) -> Vec<(&'a str, &'a str, u64)> {
     list.as_array().into_iter().flatten().filter(|r| r["draft"] == false && r["prerelease"] == false)
-        .filter(|r| r["published_at"].as_str().and_then(crate::notices::ms).is_some_and(|t| t + OLD <= at_ms))
         .filter_map(|r| {
             let v = r["tag_name"].as_str()?.trim_start_matches('v');
             let name = format!("gitleaks_{v}_{file}");
             let sum = r["assets"].as_array()?.iter().find(|a| a["name"] == name.as_str())?["digest"].as_str()?.strip_prefix("sha256:")?;
-            (is_version(v) && sum.len() == 64).then_some((v, sum))
+            let out = r["published_at"].as_str().and_then(crate::notices::ms)?;
+            (is_version(v) && sum.len() == 64).then_some((v, sum, out))
         }).collect()
 }
-pub fn newer(host: &dyn Host, now: &str, cancel: &Cancel) -> Result<Option<String>, String> {
+pub fn newer(host: &dyn Host, now: &str, cancel: &Cancel) -> Result<crate::tools::Newer, String> {
     let list = releases(host, cancel)?;
-    let all = known(&list, asset(host)?, now_ms());
-    Ok(all.iter().map(|x| x.0).chain([GITLEAKS.version]).max_by(|a, b| compare(a, b)).filter(|v| compare(v, now).is_gt()).map(String::from))
+    Ok(crate::tools::sift(known(&list, asset(host)?).into_iter().map(|x| (x.0, x.2)), GITLEAKS.version, now, now_ms()))
 }
 
 /// Puts this version there. The one before stays in use until the new one has shown that it starts.
@@ -132,7 +129,7 @@ pub fn install(host: &dyn Host, to: &str, cancel: &Cancel) -> Result<(), String>
     let file = asset(host)?;
     let sum = if to == GITLEAKS.version { FILES.iter().find(|f| f.0 == file).unwrap().1.to_string() } else {
         let list = releases(host, cancel)?;
-        known(&list, file, now_ms()).into_iter().find(|x| x.0 == to).ok_or(format!("GitHub has no checksum for Gitleaks {to}"))?.1.to_string()
+        known(&list, file).into_iter().find(|x| x.0 == to).ok_or(format!("GitHub has no checksum for Gitleaks {to}"))?.1.to_string()
     };
     let (d, place) = (folder(host)?, format!("{}/{to}", folder(host)?));
     let result = fetch(host, to, file, &sum, &place, cancel);
@@ -289,9 +286,12 @@ mod tests {
         let good = json!(format!("sha256:{sum}"));
         let list = json!([r("9.0.0", "2026-12-26T00:00:00Z", false, good.clone()), r("8.40.0", "2026-12-01T00:00:00Z", true, good.clone()), r("8.39.0", "2026-12-01T00:00:00Z", false, Value::Null),
             r("8.31.0", "2026-12-01T00:00:00Z", false, good.clone()), r("8/../x", "2026-12-01T00:00:00Z", false, good)]);
-        let at = crate::notices::ms("2026-12-27T00:00:00Z").unwrap();
-        assert_eq!(known(&list, "linux_x64.tar.gz", at), [("8.31.0", sum.as_str())]);
-        assert!(known(&list, "windows_x64.zip", at).is_empty());
+        let ms = |t: &str| crate::notices::ms(t).unwrap();
+        let all = known(&list, "linux_x64.tar.gz");
+        assert_eq!(all, [("9.0.0", sum.as_str(), ms("2026-12-26T00:00:00Z")), ("8.31.0", sum.as_str(), ms("2026-12-01T00:00:00Z"))]);
+        assert!(known(&list, "windows_x64.zip").is_empty());
+        let n = crate::tools::sift(all.into_iter().map(|x| (x.0, x.2)), "8.30.0", "8.30.0", ms("2026-12-27T00:00:00Z"));
+        assert_eq!((n.to.as_deref(), n.soon.map(|x| x.version)), (Some("8.31.0"), Some("9.0.0".into())), "a new one waits, and is told");
     }
 
     #[cfg(unix)]
@@ -429,7 +429,7 @@ echo "[${out#,}]"
             let r = rig();
             install(&r.host, GITLEAKS.version, &Cancel::default()).unwrap();
             assert_eq!(version(&r.host).unwrap().as_deref(), Some(GITLEAKS.version));
-            newer(&r.host, "8.0.0", &Cancel::default()).unwrap().unwrap();
+            newer(&r.host, "8.0.0", &Cancel::default()).unwrap().to.unwrap();
             change(&r.store, &Change::Leaks(true)).unwrap();
             assert_eq!(r.push(&[]), Ok(Pushed::Done));
             let key = format!("ghp_{}", "x7Kq2LmZ9vRt4WbY8nPc3HsD6fGj1TaE5uVo");

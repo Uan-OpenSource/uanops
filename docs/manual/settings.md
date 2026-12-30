@@ -39,7 +39,7 @@ A project whose script names a port keeps that one, and projects you already hav
 
 ## Backups
 
-The folder that backups go into, and whether they are a `.tar.gz` or a `.zip`. See [Backing up and restoring](backup.md).
+The folder that backups go into, and whether they are a `.tar.gz` or a `.zip`. See [Backups and archives](backup.md).
 
 ## Assistants
 
@@ -47,14 +47,15 @@ The command that lets Claude Code look at your projects through UanOps. See [Ass
 
 ## Security tools
 
-Turn CVE Lite on or off, install it, and turn Safe Chain on for all projects or for new ones. See [Security](security.md).
+Turn CVE Lite on or off, install it, and turn Safe Chain on or off for all projects at once, or on for new ones. See [Security](security.md).
 
 Turn Gitleaks on to look for passwords and keys in your commits before every push. That downloads it from GitHub into UanOps's own folder. It is off until you do. See [Git](git.md).
 
-UanOps looks for newer versions of these tools when it starts, and when you press **Check for updates**. If there is one, **Update to** and its number appears beside the tool. Nothing is updated until you press it.
+UanOps looks for newer versions of these tools when it starts, once a day while it is open, and when you press **Check for updates**. If there is one, **Update to** and its number appears beside the tool. Nothing is updated until you press it.
 
-- A new version is offered once it is two days old, because most bad versions are found within days.
-- Every file is checked against its checksum, and npm has to confirm who published it.
+- A new version is offered once it is two days old, because most bad versions are found within days. Until then you see that it is out and from when it is offered, here and on the dashboard. **Install** with its number and **now** does not wait. It asks once more first.
+- Every file is checked against its checksum, and npm has to confirm who published it. Gitleaks comes from GitHub and is checked against the checksum there.
+- If Safe Chain is installed, everything an update of CVE Lite or Safe Chain brings in is first compared with Aikido's list of known malware. If that list cannot be read, nothing is installed.
 - The new version has to show that it works. If it does not, the old one comes back.
 
 A copy of CVE Lite that you installed yourself is yours to update.

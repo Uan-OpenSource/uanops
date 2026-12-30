@@ -217,13 +217,34 @@ Function needsPage
   nsDialogs::Show
 FunctionEnd
 
+; Windows can hold on to a program for a moment after it ended, for instance to look for viruses.
+; When it cannot be deleted, all the rest stays, so that it can be uninstalled again from the list of apps.
+Function un.program
+  again:
+  StrCpy $1 0
+  ${Do}
+    Delete "$INSTDIR\uanops.exe"
+    ${IfNot} ${FileExists} "$INSTDIR\uanops.exe"
+      Return
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 >= 40
+      ${ExitDo}
+    ${EndIf}
+    Sleep 250
+  ${Loop}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "UanOps is not removed yet, because Windows does not let go of this file:$\r$\n$\r$\n$INSTDIR\uanops.exe$\r$\n$\r$\nAnother program may be using it. Choose Retry, or Cancel and uninstall it again later." /SD IDCANCEL IDRETRY again
+  SetErrorLevel 4
+  Quit
+FunctionEnd
+
 Section "Uninstall"
   Call un.closed
   ; Ends the hourly scans, if it is this copy that does them.
   nsExec::Exec '"$INSTDIR\uanops.exe" schedule leave'
   Pop $0
   ; By name: the folder may hold something of the person's own.
-  Delete "$INSTDIR\uanops.exe"
+  Call un.program
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\INSTALL.txt"
   Delete "$INSTDIR\LICENSE.txt"

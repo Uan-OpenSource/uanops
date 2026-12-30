@@ -1,5 +1,7 @@
 //! One project's Security tab: what each tool found in it, and a tool that looks at it by itself.
 use uanops_core::packages::{Advisory, Finding, Fix, Problem, Scan, Severity, Size, Update};
+use uanops_core::alarms::{self, Mark, sorted};
+use uanops_core::control::Setting;
 use uanops_core::tools::{About, Fared, Hygiene, Paper, SCANNERS};
 use super::live::{ago, capital, count, method, severity_color};
 use super::project::PACKAGES;
@@ -7,18 +9,27 @@ use super::table::{cell, sort, th, words};
 use super::*;
 use super::patch::{blocked, fix, plain_fixes};
 use uanops_core::record::Entry;
-use crate::live::{install_tool, mend, read_record, save_paper, scan_tool, show_record};
+use crate::live::{install_tool, mend, set, read_record, save_paper, scan_tool, show_record};
 
 /// In a few words, what a tool found.
-pub fn found(scan: &Scan, tool: &About) -> String {
-    let (bad, notes) = (scan.found_in(tool.name), scan.hygiene.len());
+pub fn found(scan: &Scan, marks: &[Mark], tool: &About) -> String {
+    let (bad, notes) = (scan.found_in(tool.name), sorted(&scan.hygiene, marks).0.len());
     let bad = if bad == 0 { "no vulnerable packages".into() } else { count(bad, "vulnerable package", "vulnerable packages") };
     if scan.tools.get(tool.id) == Some(&Fared::Nothing) { "nothing it can look at".into() } else if notes == 0 { bad } else { format!("{bad}, {}", count(notes, "override note", "override notes")) }
 }
 
-/// What was said about overrides, unless the tool that says it was turned off since.
-pub(super) fn notes<'a>(s: &State, scan: Option<&'a Scan>) -> &'a [Hygiene] {
-    scan.filter(|_| keeper(s).is_some()).map_or(&[], |c| &c.hygiene)
+/// What the person called a false alarm in this project.
+fn marks(x: &App) -> &[Mark] {
+    x.project.as_ref().map_or(&[], |p| &p.false_alarms)
+}
+/// What was said about overrides, unless the tool that says it was turned off since. Apart from that, the false alarms.
+#[allow(clippy::type_complexity)]
+fn told<'a>(s: &State, x: &'a App, scan: Option<&'a Scan>) -> (Vec<&'a Hygiene>, Vec<(&'a Hygiene, &'a Mark)>) {
+    scan.filter(|_| keeper(s).is_some()).map_or_else(Default::default, |c| sorted(&c.hygiene, marks(x)))
+}
+/// What counts of that.
+pub(super) fn notes<'a>(s: &State, x: &'a App, scan: Option<&'a Scan>) -> Vec<&'a Hygiene> {
+    told(s, x, scan).0
 }
 
 /// Whether a tool that judges overrides did so here.
@@ -75,7 +86,7 @@ fn fix_button(s: &State, i: usize) -> Option<El> {
     (n > 0 && blocked(s, x).is_none()).then(|| primary("fix-packages", &format!("Fix {}", count(n, "package", "packages"))).on_press(move |s: &mut State| fix(s, i, None)))
 }
 /// Under a list: what can be done about it, and the button.
-fn foot(text: String, end: Option<El>, p: &Pal) -> El {
+pub(super) fn foot(text: String, end: Option<El>, p: &Pal) -> El {
     row().min_h(52.0).px(14.0).py(8.0).gap(12.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(body(text, p.muted).w(0.0).grow(1.0).wrap()).children(end)
 }
 /// The tool that wrote the notes about overrides, when it can also fix them and is not turned off.
@@ -129,7 +140,7 @@ fn table(s: &State, x: &App, p: &Pal) -> El {
     }
     let h = |c: usize, label: &'static str, down: bool| th(s, "safety", c, label, down, p);
     panel("Vulnerabilities", &if many > 0 { many.to_string() } else { String::new() }, p).min_h(0.0).grow(1.0).shrink()
-        .children(x.scan_problem.iter().map(|e| line(p).child(chip("Incomplete".into(), p.warn)).child(body(e.clone(), p.text).grow(1.0).shrink().truncate())))
+        .children(super::live::incomplete(s, x, p))
         .child(row().h(28.0).px(14.0).gap(12.0).items_center().border_sides([1.0, 0.0, 0.0, 0.0], p.line).children(cell(w[0], h(0, "Severity", true))).child(row().w(0.0).grow(1.0).shrink().child(h(1, "Problem", false)))
             .children(cell(w[1], h(2, "Package", false))).children(cell(w[2], h(3, "Fixed in", false))))
         .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows))
@@ -231,7 +242,7 @@ fn looked(s: &State, x: &App, p: &Pal) -> El {
             (_, Some((c, Fared::Ran | Fared::Nothing))) => {
                 let old = c.base.is_some_and(|b| c.looked_ms(tool.id).saturating_sub(b) > uanops_core::tools::BASE_OLD_MS);
                 let went = match c.base { Some(b) => format!(". Went by the database on this computer, from {}", ago(b)), None if !c.server.is_empty() => format!(". Asked {}", c.server.trim_start_matches("https://")), None => String::new() };
-                (format!("{}{went}", capital(&found(c, tool))), if old { p.warn } else { p.muted }, None)
+                (format!("{}{went}", capital(&found(c, marks(x), tool))), if old { p.warn } else { p.muted }, None)
             }
             _ => ("Has not looked yet".into(), p.muted, None),
         };
@@ -296,7 +307,9 @@ fn overrides(s: &State, x: &App, p: &Pal) -> El {
     let forced = scan.map_or(0, |c| c.overrides.len());
     let out = panel("Overrides and upkeep", &count(forced, "forced version", "forced versions"), p).min_h(0.0).shrink();
     let mut rules: Vec<(&Hygiene, Vec<&Hygiene>)> = Vec::new();
-    for h in notes(s, scan) {
+    let (counted, not) = told(s, x, scan);
+    let fixable = counted.iter().filter(|h| h.mend.is_some()).count();
+    for h in counted {
         match rules.iter_mut().find(|(first, _)| first.rule == h.rule) {
             Some((_, all)) => all.push(h),
             None => rules.push((h, vec![h])),
@@ -304,14 +317,15 @@ fn overrides(s: &State, x: &App, p: &Pal) -> El {
     }
     let worst = |all: &[&Hygiene]| all.iter().map(|h| h.severity).max().unwrap_or(Severity::Info);
     rules.sort_by(|a, b| (worst(&b.1), &a.0.rule).cmp(&(worst(&a.1), &b.0.rule)));
-    if rules.is_empty() {
+    if rules.is_empty() && not.is_empty() {
         let ran = SCANNERS.iter().any(|t| !s.settings.off.contains(t.about().id) && scan.is_some_and(|c| c.tools.get(t.about().id) == Some(&Fared::Ran)));
-        return out.child(line(p).child(body(if ran && forced == 0 { "None." } else if ran { "Nothing wrong with them." } else { "Not checked." }, p.muted)));
+        let said = line(p).child(body(if ran && forced == 0 { "None." } else if ran { "Nothing wrong with them." } else { "Not checked by a security tool." }, p.muted));
+        return out.children(needed::bar(s, x, forced, p)).child(col().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).children(needed::answers(s, x, p)).child(said));
     }
-    let tool = mender(s, scan).filter(|_| scan.is_some_and(|c| c.hygiene.iter().any(|h| h.mend.is_some())));
+    let tool = mender(s, scan).filter(|_| fixable > 0);
     let i = s.sel;
     let end = tool.map(|t| {
-        let n = scan.map_or(0, |c| c.hygiene.iter().filter(|h| h.mend.is_some()).count());
+        let n = fixable;
         match blocked(s, x) {
             Some(why) => foot(format!("UanOps can fix {n}. {why}"), None, p),
             None => foot(format!("UanOps can fix {n}. Your checks run before and after."), Some(secondary("fix-overrides", &format!("Fix {n}"), p).on_press(move |s: &mut State| repair(s, i, t, None))), p),
@@ -336,12 +350,61 @@ fn overrides(s: &State, x: &App, p: &Pal) -> El {
             let only = tool.filter(|_| n > 0 && blocked(s, x).is_none()).map(|t| link("fix-rule".into(), &format!("Fix {}", if n == 1 { "this one".into() } else { format!("these {n}") }), p).on_press(move |s: &mut State| repair(s, i, t, Some(rule.clone()))));
             let again = (n == 0 && all.iter().any(|h| h.reinstall) && blocked(s, x).is_none()).then(|| link("fix-reinstall".into(), "Reinstall packages", p).on_press(move |s: &mut State| { s.tab = PACKAGES; crate::live::reinstall(s, i) }));
             // Never leave a person looking for a button that is not there.
-            let why = if n > 0 || again.is_some() { None } else { blocked(s, x).filter(|_| all.iter().any(|h| h.mend.is_some() || h.reinstall)).or(Some("There is no button for this one, because it needs a choice only you can make.")) };
+            let why = if n > 0 || again.is_some() || all.iter().all(|h| h.evidence.as_ref().is_some_and(|e| e.proven)) { None } else { blocked(s, x).filter(|_| all.iter().any(|h| h.mend.is_some() || h.reinstall)).or(Some("There is no button for this one, because it needs a choice only you can make.")) };
             list = list.child(col().px(14.0).pb(11.0).gap(8.0).fill(p.tint).children(all.iter().filter(|h| !h.details.is_empty()).map(|h| body(h.details.clone(), p.text).w(310.0).wrap()))
-                .children(all.iter().filter_map(|h| Some(t(format!("Fix for {}: {}", h.package, h.mend.as_ref()?), SMALL, p.muted).w(310.0).wrap()))).children(why.map(|w| t(w, SMALL, p.muted).w(310.0).wrap())).child(row().gap(16.0).children(only).children(again).children(read)));
+                .children(all.iter().filter_map(|h| Some(t(format!("Fix for {}: {}", h.package, h.mend.as_ref()?), SMALL, p.muted).w(310.0).wrap()))).children(why.map(|w| t(w, SMALL, p.muted).w(310.0).wrap())).children(all.iter().filter_map(|h| doubt(s, i, h, p))).child(row().gap(16.0).children(only).children(again).children(read)));
         }
     }
-    out.child(col().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list)).children(end)
+    if !not.is_empty() {
+        list = list.child(row().px(14.0).py(8.0).gap(8.0).fill(p.page).border_sides([1.0, 0.0, 0.0, 0.0], p.line).child(t("False alarms", inter(13.0, 600.0), p.text)).child(t(not.len().to_string(), SMALL, p.muted)));
+        for (h, m) in not {
+            let (rule, package, key) = (m.rule.clone(), m.package.clone(), m.key.clone());
+            list = list.child(col().px(14.0).py(9.0).gap(5.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+                .child(t(format!("{}, {}", m.rule, m.key), SMALL, p.muted).w(310.0).wrap())
+                .children((!m.reason.is_empty()).then(|| body(m.reason.clone(), p.text).w(310.0).wrap()))
+                .children(alarms::report(h, &m.reason).map(|r| report(s, h, r, p)))
+                .child(row().child(link(format!("real-{}", id(h)), "Count it again", p).on_press(move |s: &mut State| set(s, i, Setting::RealAlarm(rule.clone(), package.clone(), key.clone()))))));
+        }
+    }
+    // The buttons above the list: it grows and shrinks, and would move them.
+    out.children(end).children(needed::bar(s, x, forced, p)).child(col().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).children(needed::answers(s, x, p)).child(list))
+}
+/// One finding, also when a package has more overrides.
+fn id(h: &Hygiene) -> String {
+    format!("{} {}", h.rule, h.evidence.as_ref().map_or(&h.package, |e| &e.key))
+}
+/// What speaks for and against a finding, and the way to call it a false alarm.
+fn doubt(s: &State, i: usize, h: &Hygiene, p: &Pal) -> Option<El> {
+    let e = h.evidence.as_ref()?;
+    let key = id(h);
+    let small = |x: String| t(x, SMALL, p.muted).w(310.0).wrap();
+    let mut out = col().gap(6.0).child(small(format!("{} is forced to {}. In the lockfile: {}.", e.key, e.to, if e.copies.is_empty() { "none".into() } else { e.copies.join(", ") })));
+    if e.proven {
+        out = out.child(body("This looks like a false alarm: the versions it complains of are not the ones this override is about, and the others are right.", p.text).w(310.0).wrap());
+    }
+    if s.alarm.0 != key {
+        let open = key.clone();
+        return Some(out.child(link(format!("false-{key}"), "False alarm", p).on_press(move |s: &mut State| s.alarm = (open.clone(), TextEdit::default()))));
+    }
+    let h = h.clone();
+    Some(out.child(row().w(310.0).h(30.0).px(10.0).items_center().radius(6.0).fill(p.surface).border(1.0, p.line)
+            .child(text_input(&s.alarm.1, BODY).key("alarm-reason").label("Why it is false").color(p.text).placeholder("Why it is false (optional)", p.muted).single_line().w(0.0).grow(1.0).shrink().on_edit(|s: &mut State| &mut s.alarm.1)))
+        .child(small("It no longer counts and is not fixed. It comes back when the override, the versions it is about or the finding change.".into()))
+        .child(row().gap(10.0).child(secondary("alarm-save", "Mark it", p).on_press(move |s: &mut State| {
+            let (_, reason) = std::mem::take(&mut s.alarm);
+            if let Some(m) = Mark::new(&h, &reason.text) { set(s, i, Setting::FalseAlarm(m)) }
+        })).child(secondary("alarm-cancel", "Cancel", p).on_press(|s: &mut State| s.alarm = Default::default()))))
+}
+/// For the makers of the tool: to copy, or as a new issue that the person reads and sends.
+fn report(s: &State, h: &Hygiene, (title, text): (String, String), p: &Pal) -> El {
+    let url = format!("https://github.com/OWASP/cve-lite-cli/issues/new?title={}&body={}", encoded(&title), encoded(&text));
+    let all = format!("{title}\n\n{text}");
+    row().gap(10.0).items_center().child(super::copy::copy(&format!("cp-alarm-{}", id(h)), s, "Copy report", "Copy a report for the makers of CVE Lite", p, move |_| all.clone()))
+        .child(link(format!("report-{}", id(h)), "Open an issue", p).on_press(move |s: &mut State| s.notice = crate::launch::page(&url).err()))
+}
+/// For in an address.
+fn encoded(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 /// Begins it, and shows how it goes.
 fn repair(s: &mut State, i: usize, tool: &'static About, rule: Option<String>) {

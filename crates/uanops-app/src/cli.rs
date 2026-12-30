@@ -33,6 +33,15 @@ pub const USAGE: &str = "usage: uanops <command>
   projects backup <id> [--to <folder>] [--yes] [--zip|--tar] [--without-env] [--whole] [--free] [--json]
                                               what a backup would hold; with --yes, make it. --whole takes the repository
                                               around it too, --free then removes what can be made again
+  projects archive <id> [--to <folder>] [--yes] [--zip|--tar] [--links] [--offline | --keep-online <address>] [--json]
+                                              what archiving a finished project means; with --yes, save it in one checked
+                                              file, delete its folder and take it out of the list. --links goes on without
+                                              what links outside the project lead to. If UanOps cannot tell, say whether its
+                                              site is online: one that stays online is watched for known vulnerabilities
+  projects archived [--json]                  the archived projects, and where their files are
+  projects archived check                     look up the packages of those whose site is online
+  projects archived offline <id> | online <id> [<address>]   say whether its site is online
+  projects archived put-back|finish <id>      after archiving was cut off: give the folder its name back, or finish deleting it
   projects restore <file> [<new folder> [--trust]] [--host wsl:<distro>] [--json]
                                               check a backup; with a folder, restore it there and add the project
   projects start <id> [--production]          run its `dev` script, or build it and run `start`
@@ -66,6 +75,8 @@ pub const USAGE: &str = "usage: uanops <command>
                                               commit every finished update that is fixed and passes its checks; those with
                                               a check that failed before too only when named; without --yes it only shows
                                               what it would do
+  patches needed <id> [--json]                leaves out each override on a copy, to see which still keep a known
+                                              vulnerability out. Changes nothing; npm and pnpm
   patches overrides <id> [--rule <rule>] [--yes] [--json]
                                               has CVE Lite fix the overrides it can, then installs and checks like an
                                               update; without --yes it only shows what it would do
@@ -88,7 +99,8 @@ pub const USAGE: &str = "usage: uanops <command>
   tools list [--host wsl:<distro>] [--json]   security tools and whether they are installed
   tools install <id> [--host wsl:<distro>]    into UanOps's own folder
   tools updates [--host wsl:<distro>] [--json]   newer versions of the tools UanOps installed
-  tools update <id> [--host wsl:<distro>]    to the newest version, or back to the old one if that does not work
+  tools update <id> [--now] [--host wsl:<distro>]   to the newest version, or back to the old one if that does not work;
+                                              with --now also to one that is not two days old yet
   tools database [update | remove] [--host wsl:<distro>]   CVE Lite's own list of vulnerabilities: how old it is
   tools report <project> html | sarif | cyclonedx | spdx   what CVE Lite finds, or lists, as a file; add > and its name
   tools run <scanner> <project>... [--json]   has one tool, such as cve-lite, look at these projects now
@@ -254,11 +266,12 @@ pub fn mcp(args: &[String]) -> Result<(), Fail> {
 }
 
 pub fn tools(args: &[String]) -> Result<(), Fail> {
-    let (mut words, mut json, mut every, mut host) = (Vec::new(), false, false, HostId::Local);
+    let (mut words, mut json, mut every, mut early, mut host) = (Vec::new(), false, false, false, HostId::Local);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json = true,
+            "--now" => early = true,
             "--all" => every = true,
             "--host" => host = it.next().ok_or(Fail::Usage("--host needs a value".into()))?.parse().map_err(Fail::Usage)?,
             f if f.starts_with('-') => return Err(Fail::Usage(format!("unknown option {f}"))),
@@ -286,18 +299,22 @@ pub fn tools(args: &[String]) -> Result<(), Fail> {
         ["updates"] => {
             for t in tools::all() {
                 let Some(now) = tools::version(host.as_ref(), t)? else { continue };
-                let to = tools::newer(host.as_ref(), t, &now, &Cancel::default())?;
+                let n = tools::newer(host.as_ref(), t, &now, &Cancel::default())?;
                 if json {
-                    println!("{}", json!({ "id": t.id, "installed": now, "newer": to }));
+                    println!("{}", json!({ "id": t.id, "installed": now, "newer": n.to, "too_new": n.soon }));
                 } else {
-                    println!("{:<12} {now:<10} {}", t.id, to.map_or("up to date".into(), |v| format!("{v} is out")));
+                    let soon = n.soon.map(|x| format!("{} came out {} and is offered once it is two days old", x.version, ago(x.out_ms)));
+                    let says: Vec<String> = n.to.map(|v| format!("{v} is out")).into_iter().chain(soon).collect();
+                    println!("{:<12} {now:<10} {}", t.id, if says.is_empty() { "up to date".into() } else { says.join("; ") });
                 }
             }
         }
         ["update", id] => {
             let t = tools::about(id).ok_or(format!("no tool `{id}`; `tools list` shows them all"))?;
             let now = tools::version(host.as_ref(), t)?.ok_or(format!("UanOps has not installed {} there; `tools install {id}` does", t.name))?;
-            match tools::newer(host.as_ref(), t, &now, &Cancel::default())? {
+            let n = tools::newer(host.as_ref(), t, &now, &Cancel::default())?;
+            match n.soon.as_ref().filter(|_| early).map(|x| x.version.clone()).or(n.to) {
+                None if n.soon.is_some() => println!("{} came out {}. Bad versions are usually found within two days; add --now to install it anyway", n.soon.as_ref().map_or("", |x| &x.version), ago(n.soon.as_ref().map_or(0, |x| x.out_ms))),
                 None => println!("{} {now} is the newest", t.name),
                 Some(to) => {
                     let store = JsonStore::new(data_dir()?);
@@ -406,13 +423,17 @@ fn print_found(p: &Project, s: &Scan, t: &tools::About) {
             println!("            {}", u.held_why().unwrap_or_else(|| u.to.as_ref().map_or("No fixed version yet".into(), |v| format!("Fixed in {v}"))));
         }
     }
-    for h in &s.hygiene {
+    let (counted, not) = uanops_core::alarms::sorted(&s.hygiene, &p.false_alarms);
+    for h in &counted {
         println!("  {:<9} override {} ({}): {}", h.severity.word(), h.package, h.rule, h.message);
+    }
+    for (h, m) in &not {
+        println!("  False alarm, as you marked it: override {} ({}). {}", m.key, h.rule, m.reason);
     }
     for e in &s.problems {
         println!("  Not everything could be checked: {e}");
     }
-    println!("  {} vulnerable, {} about overrides", s.found_in(t.name), s.hygiene.len());
+    println!("  {} vulnerable, {} about overrides", s.found_in(t.name), counted.len());
 }
 
 pub fn activity(args: &[String]) -> Result<(), Fail> {
@@ -717,7 +738,7 @@ pub fn schedule(args: &[String]) -> Result<(), Fail> {
     notices::begin(&store)?;
     let done = run(&Hosts::new(AGENT), &store, true, now, &Cancel::default(), &|t| if !tick {
         match t {
-            Told::ScanBegun(_) => {}
+            Told::ScanBegun(_) | Told::Watched => {}
             Told::Scanned(p, r) => eprintln!("{}: {}", p.name, r.map_or_else(|e| format!("not scanned: {e}"), |_| "scanned".into())),
             Told::Begun(p) => eprintln!("{}: updating", p.name),
             Told::Step(p, patch::Said::Step(t)) => eprintln!("{}: {t}", p.name),
@@ -750,18 +771,25 @@ pub fn hosts(args: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `projects backup` and `projects restore`.
+/// `projects backup`, `restore`, `archive` and `archived`.
 fn backup(args: &[String]) -> Result<(), Fail> {
+    use uanops_core::archive;
     use uanops_core::backup::{self, Wish};
     use uanops_core::tidy::size;
     let (mut words, mut json, mut yes, mut trust, mut wish, mut to, mut host) = (Vec::new(), false, false, false, Wish { env: true, ..Wish::default() }, None, HostId::Local);
-    let (mut free, mut kind) = (false, None);
+    use uanops_core::online::{self, Answer, Found, Online};
+    let (mut free, mut kind, mut links, mut says) = (false, None, false, None);
+    let archiving = args[0].starts_with("archive");
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json = true,
             "--yes" => yes = true,
             "--trust" => trust = true,
+            "--links" if archiving => links = true,
+            "--offline" if archiving => says = Some(Answer::Offline),
+            "--keep-online" if archiving => says = Some(Answer::Keep(it.next().ok_or(Fail::Usage("--keep-online needs the address".into()))?.clone())),
+            "--without-env" | "--whole" | "--free" if archiving => return Err(Fail::Usage(format!("`{a}` is not for archiving: everything is saved, and the folder goes"))),
             "--without-env" => wish.env = false,
             "--whole" => wish.whole = true,
             "--free" => free = true,
@@ -791,6 +819,7 @@ fn backup(args: &[String]) -> Result<(), Fail> {
             println!("Would save {} files of {}, {} before they are packed", l.files, l.folder, size(l.bytes / 1024));
             if !l.left_out.is_empty() { println!("Left out, because it can be made again ({}): {}", size(l.left_kb), l.left_out.join(", ")) }
             if !l.only_here.is_empty() { println!("Only on this computer: {}", l.only_here.join("; ")) }
+            if l.to_push > 0 { println!("Push first, then your code is safe on the remote too. The backup also works without.") }
             if !l.env.is_empty() { println!("{}: {}", if wish.env { "With variables, which are often passwords" } else { "Without" }, l.env.join(", ")) }
             if !l.vars.is_empty() { println!("{}, set in UanOps: {}", if wish.env { "With variables" } else { "Without the variables" }, l.vars.join(", ")) }
             l.warnings.iter().for_each(|w| println!("{w}."));
@@ -799,7 +828,7 @@ fn backup(args: &[String]) -> Result<(), Fail> {
         }
         ["backup", id] => {
             let to = to.ok_or(Fail::Usage("say where it goes, with --to <folder>, or for all backups with `settings set backups <folder>`".into()))?;
-            let backup::Saved { file, made: m, left_out, warnings } = backup::make(&hosts, &store, id, &wish, to, &cancel)?;
+            let backup::Saved { file, made: m, left_out, warnings, .. } = backup::make(&hosts, &store, id, &wish, to, &cancel)?;
             let freed = if free { Some(backup::free(&hosts, &store, id, &left_out, &cancel).map_err(|e| format!("The backup is in {file}. Space was not freed: {e}"))?) } else { None };
             if json { println!("{}", json!({ "file": file, "files": m.files, "bytes": m.bytes, "freed_kb": freed, "left_out": left_out, "warnings": warnings })) }
             else { println!("Saved {} files in {file}, {}. Every file in it was read back and compared.", m.files, size(m.bytes / 1024)) }
@@ -808,6 +837,93 @@ fn backup(args: &[String]) -> Result<(), Fail> {
                 warnings.iter().for_each(|w| println!("{w}."));
             }
             if let Some(kb) = freed.filter(|_| !json) { println!("Removed what can be made again, {}. Install its packages before you start it.", size(kb)) }
+            Ok(())
+        }
+        ["archive", id] if !yes => {
+            let l = archive::look(&hosts, &store, id, to, &cancel)?;
+            if json {
+                println!("{}", json!(l));
+                return Ok(());
+            }
+            if !l.blocks.is_empty() {
+                println!("It cannot be archived now:");
+                l.blocks.iter().for_each(|b| println!("  {b}."));
+                return Ok(());
+            }
+            println!("Would save {} files, {} before they are packed, then delete {} with everything in it", l.files, size(l.bytes / 1024), l.folder);
+            if !l.left_out.is_empty() { println!("Not saved, because it can be made again ({}): {}", size(l.left_kb), l.left_out.join(", ")) }
+            if !l.only_here.is_empty() { println!("Only on this computer: {}", l.only_here.join("; ")) }
+            if l.to_push > 0 { println!("Push first, then your code is safe on the remote too. Archiving also works without.") }
+            if !l.env.is_empty() || !l.vars.is_empty() { println!("With variables, which are often passwords: {}. Keys keep working until you revoke them.", l.env.iter().chain(&l.vars).cloned().collect::<Vec<_>>().join(", ")) }
+            if !l.outside.is_empty() { println!("What these links lead to is not saved; add --links to go on without: {}", l.outside.join(", ")) }
+            match l.site.as_ref().map(|x| &x.found) {
+                Some(Found::Online { url, page }) => println!("Its site is online at {url}. Take it down first ({page}), or add --keep-online {url} to have it watched."),
+                Some(Found::Unknown { why }) => println!("UanOps cannot tell whether it is online: {why}. Add --offline, or --keep-online <address> to have it watched."),
+                Some(Found::Offline) | None => {}
+            }
+            if let Some(b) = l.site.as_ref().and_then(|x| x.blind.as_ref()) { println!("If it stays online: {b}") }
+            l.warnings.iter().for_each(|w| println!("{w}."));
+            println!("{}", to.map_or("Add --to <folder> --yes to do it.".into(), |t| format!("Add --yes to do it, with the archive in {t}.")));
+            Ok(())
+        }
+        ["archive", id] => {
+            let to = to.ok_or(Fail::Usage("say where the archive goes, with --to <folder>, or for all backups with `settings set backups <folder>`".into()))?;
+            let d = archive::run(&hosts, &store, id, &archive::Ask { zip: wish.zip, links, online: says }, to, &|s| if !json { eprintln!("{}", s.text()) }, &cancel)?;
+            if json { println!("{}", json!({ "file": d.what.file, "bytes": d.what.bytes, "folder_left": d.left })) }
+            else { println!("Archived {} in {}, {}", d.what.name, d.what.file, size(d.what.bytes / 1024)) }
+            match d.left {
+                Some(l) => Err(format!("{l}. `uanops projects archived finish {id}` tries again").into()),
+                None => Ok(()),
+            }
+        }
+        ["archived"] => {
+            let all = archive::all(Some(&hosts), &store)?;
+            if json {
+                println!("{}", json!(all.iter().map(|(a, how)| { let mut v = json!(a); v["state"] = json!(how); v }).collect::<Vec<_>>()));
+                return Ok(());
+            }
+            if all.is_empty() { println!("Nothing is archived") }
+            for (a, how) in all {
+                use archive::State::*;
+                let says = match how {
+                    Here => String::new(),
+                    Gone => "  the file is not there any more".into(),
+                    Changed => "  the file has another size than when it was made".into(),
+                    Unknown(e) => format!("  could not be checked: {e}"),
+                    Working => "  being worked on now".into(),
+                    PutBack => format!("  cut off, nothing was deleted: `uanops projects archived put-back {}`", a.id),
+                    Finish => format!("  cut off while the folder was deleted: `uanops projects archived finish {}`", a.id),
+                };
+                println!("{}  {} ago  {}  {}{says}", a.name, ago(a.at_ms).trim(), size(a.bytes / 1024), a.file);
+                match &a.online {
+                    None => println!("  nobody said whether it is online: `uanops projects archived offline {0}` or `online {0}`", a.id),
+                    Some(Online::No { .. }) => {}
+                    Some(Online::Yes(w)) => {
+                        let when = w.checked_ms.map_or("not checked yet".into(), |t| format!("checked {} ago", ago(t).trim()));
+                        println!("  online {}  {when}{}", w.url, w.problem.as_ref().map_or(String::new(), |e| format!(", and the last time failed: {e}")));
+                        if let Some(b) = &w.blind { println!("  {b}") }
+                        w.found.iter().for_each(|k| println!("  {} in {} {}: {}", k.severity.word(), k.package, k.version, k.title));
+                    }
+                }
+            }
+            Ok(())
+        }
+        ["archived", "check"] => {
+            let n = online::check_due(&hosts, &store, 0, true, &cancel)?;
+            println!("Looked up {n}. `uanops projects archived` shows what is known");
+            Ok(())
+        }
+        ["archived", what @ ("offline" | "online"), id, ref rest @ ..] if rest.len() <= usize::from(what == "online") => {
+            let all: Vec<_> = store.load_archives()?.into_iter().filter(|a| a.id == id && a.going.is_none()).collect();
+            let a = all.iter().max_by_key(|a| a.at_ms).ok_or(format!("`{id}` is not archived"))?;
+            online::answer(&hosts, &store, a.at_ms, &if what == "offline" { Answer::Offline } else { Answer::Keep(rest.first().map(|r| r.to_string()).unwrap_or_default()) })?;
+            println!("{} is {what}", a.name);
+            Ok(())
+        }
+        ["archived", what @ ("put-back" | "finish"), id] => {
+            let a = store.load_archives()?.into_iter().find(|a| a.id == id && a.going.is_some()).ok_or(format!("archiving `{id}` was not cut off"))?;
+            if what == "finish" { archive::finish(&hosts, &store, a.at_ms, &cancel)? } else { archive::put_back(&hosts, &store, a.at_ms)? }
+            println!("{}", if what == "finish" { format!("Deleted what was left of {}. The archive is in {}", a.folder, a.file) } else { format!("{} is as it was", a.folder) });
             Ok(())
         }
         ["restore", file] => {
@@ -848,7 +964,7 @@ fn backup(args: &[String]) -> Result<(), Fail> {
 }
 
 pub fn projects(args: &[String]) -> Result<(), Fail> {
-    if args.first().is_some_and(|a| a == "backup" || a == "restore") {
+    if args.first().is_some_and(|a| ["backup", "restore", "archive", "archived"].contains(&a.as_str())) {
         return backup(args);
     }
     let (mut words, mut json, mut with_status, mut host, mut from, mut production, mut all, mut trust) = (Vec::new(), false, false, HostId::Local, None, false, false, false);
@@ -1163,6 +1279,7 @@ fn show(hosts: &Hosts, p: &Project, json: bool) -> Result<(), Fail> {
 fn show_patch(p: &patch::Patch) {
     let stage = match p.stage {
         patch::Stage::Begun => "Being applied",
+        patch::Stage::Interrupted if p.stuck.is_some() => "Could not be put back, undo it",
         patch::Stage::Interrupted => "Interrupted, undo it",
         patch::Stage::Applied => "Applied, not committed",
         patch::Stage::Committed => "Committed",
@@ -1408,6 +1525,41 @@ fn lint(args: &[String]) -> Result<(), Fail> {
     rows(&l);
     Ok(())
 }
+/// `patches needed <id> [--json]`
+fn needed(args: &[String]) -> Result<(), Fail> {
+    use uanops_core::needed::{Verdict, check};
+    let json = args.iter().any(|a| a == "--json");
+    let ids: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
+    let [id] = ids[..] else { return Err(Fail::Usage("expected `patches needed <id>`".into())) };
+    let store = JsonStore::new(data_dir()?);
+    let p = store.load_registry()?.projects.into_iter().find(|p| p.id == *id).ok_or(format!("no project `{id}`; `projects list` shows them all"))?;
+    let hosts = Hosts::new(AGENT);
+    let c = check(hosts.get(&p.host)?.as_ref(), &p, &Cancel::default(), &|n, all| eprintln!("{}: {n} of {all}", p.name))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&c).unwrap());
+        return Ok(());
+    }
+    let told = |v: &Verdict| match v {
+        Verdict::Needed(back) => back.iter().map(|b| format!("{} {} would come back: {} ({})", b.package, b.version, b.title, b.severity.word())).collect(),
+        Verdict::Spare(moved) => moved.iter().map(|(n, a, b)| format!("{n}: {} to {} in a new lockfile", if a.is_empty() { "none" } else { a }, if b.is_empty() { "none" } else { b })).collect::<Vec<_>>(),
+        Verdict::CannotTell(e) => vec![e.clone()],
+    };
+    let word = |v: &Verdict| match v { Verdict::Needed(_) => "Still needed", Verdict::Spare(_) => "Not for security", Verdict::CannotTell(_) => "Cannot tell" };
+    for a in &c.answers {
+        println!("{:<18} {} to {}", word(&a.verdict), a.key, a.to);
+        told(&a.verdict).iter().take(8).for_each(|l| println!("  {l}"));
+    }
+    if let Some(v) = &c.together {
+        println!("All that are not needed for security, left out together: {}", match v { Verdict::Spare(_) => "still no known vulnerability", Verdict::Needed(_) => "some come back, so not all of them can go", Verdict::CannotTell(_) => "cannot tell" });
+        if !matches!(v, Verdict::Spare(_)) { told(v).iter().for_each(|l| println!("  {l}")) }
+    }
+    if !c.outdated.is_empty() {
+        println!("A new lockfile alone would get rid of {}", c.outdated.iter().map(|b| format!("{} {}", b.package, b.version)).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", "));
+    }
+    println!("An override can be there for another reason, such as a version that does not work. Nothing was changed.");
+    Ok(())
+}
+
 /// `patches overrides <id> [--rule <rule>] [--yes] [--json]`
 fn overrides(args: &[String]) -> Result<(), Fail> {
     let (mut rule, mut yes, mut json, mut ids, mut it) = (None, false, false, Vec::new(), args.iter());
@@ -1469,6 +1621,9 @@ pub fn patches(args: &[String]) -> Result<(), Fail> {
     }
     if args.first().is_some_and(|a| a == "scripts") {
         return scripts(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "needed") {
+        return needed(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "overrides") {
         return overrides(&args[1..]);
@@ -1533,6 +1688,12 @@ pub fn patches(args: &[String]) -> Result<(), Fail> {
     // A project whose scan just failed must not pass off its last one as today's.
     let scans: Vec<(&Project, Scan)> = projects.iter().filter(|p| !failed.contains_key(&p.id)).filter_map(|p| Some((p, store.load_scan(&p.id)?))).collect();
     let groups = packages::group(scans.iter().flat_map(|(p, s)| packages::updates(p, s)));
+    let past: BTreeMap<&str, Vec<patch::Patch>> = scans.iter().map(|(p, _)| (p.id.as_str(), store.load_patches(&p.id).unwrap_or_default())).collect();
+    let young = |u: &packages::Update| {
+        let (p, s) = scans.iter().find(|(p, _)| p.id == u.project)?;
+        patch::too_new(&past[p.id.as_str()], s, p, u).map(|k| format!("{}. {}", k.what(), k.when()))
+            .or_else(|| patch::meanwhile(s, p, u).map(|k| format!("goes to {} now, because {}", k.took.as_deref().unwrap_or_default(), k.what())))
+    };
     if json {
         // Thousands of entries; `packages find` is for those.
         let by_id: BTreeMap<&str, Scan> = scans.iter().map(|(p, s)| (p.id.as_str(), Scan { deps: Vec::new(), ..s.clone() })).collect();
@@ -1544,7 +1705,7 @@ pub fn patches(args: &[String]) -> Result<(), Fail> {
             // Projects held back by the same thing are told once.
             let mut why: BTreeMap<String, Vec<&str>> = BTreeMap::new();
             for u in &g.updates {
-                if let Some(w) = u.held_why() {
+                for w in u.held_why().into_iter().chain(young(u)) {
                     why.entry(w).or_default().push(&u.project);
                 }
             }

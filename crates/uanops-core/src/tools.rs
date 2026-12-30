@@ -1,5 +1,6 @@
 //! Security tools beyond the package manager's own audit. A tool only reports: UanOps merges, stores and shows.
 //! A tool that did not run is always told apart from one that found nothing.
+use crate::alarms::{self, Evidence};
 use crate::host::files::{self, Files};
 use crate::host::{Cancel, End, Host, Run};
 use crate::leaks::{self, GITLEAKS};
@@ -184,6 +185,9 @@ pub struct Hygiene {
     /// The lockfile is right, so installing what it says is all it takes.
     #[serde(default)]
     pub reinstall: bool,
+    /// About an override: what speaks for and against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
 }
 
 /// UanOps's own folder for a tool, on the host the tool runs on.
@@ -217,8 +221,38 @@ pub fn version(host: &dyn Host, about: &About) -> Result<Option<String>, String>
     let v: Value = serde_json::from_str(&host.read_file(&format!("{}/node_modules/{}/package.json", folder(host, about)?, about.package))?).map_err(|e| e.to_string())?;
     Ok(v["version"].as_str().map(String::from))
 }
-/// The version to update to, if there is one above `now`: the one this UanOps was tried with, or a newer one on npm.
-pub fn newer(host: &dyn Host, about: &About, now: &str, cancel: &Cancel) -> Result<Option<String>, String> {
+/// Most bad versions are found and taken back within days, so UanOps offers none before it is this old.
+pub const OLD_MS: u64 = 48 * 3_600_000;
+/// What there is above the version that is installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Newer {
+    /// To update to: the one this UanOps was tried with, or a newer one that is old enough.
+    pub to: Option<String>,
+    /// One that is newer still, but not old enough yet.
+    pub soon: Option<Soon>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Soon {
+    pub version: String,
+    pub out_ms: u64,
+}
+impl Soon {
+    /// When it is offered like any other.
+    pub fn from_ms(&self) -> u64 {
+        self.out_ms + OLD_MS
+    }
+}
+/// Out of these versions with the time they came out.
+pub(crate) fn sift<'a>(all: impl Iterator<Item = (&'a str, u64)>, tried: &str, now: &str, at_ms: u64) -> Newer {
+    let above = |v: &str, than: &str| crate::packages::compare(v, than).is_gt();
+    let (old, young): (Vec<_>, Vec<_>) = all.partition(|x| x.1 + OLD_MS <= at_ms);
+    let to = old.iter().map(|x| x.0).chain([tried]).max_by(|a, b| crate::packages::compare(a, b)).filter(|v| above(v, now)).map(String::from);
+    let than = to.as_deref().unwrap_or(now);
+    let soon = young.into_iter().filter(|x| above(x.0, than)).max_by(|a, b| crate::packages::compare(a.0, b.0)).map(|(v, out_ms)| Soon { version: v.into(), out_ms });
+    Newer { to, soon }
+}
+/// What is newer than `now`.
+pub fn newer(host: &dyn Host, about: &About, now: &str, cancel: &Cancel) -> Result<Newer, String> {
     if about.id == GITLEAKS.id {
         return leaks::newer(host, now, cancel);
     }
@@ -230,13 +264,18 @@ pub fn newer(host: &dyn Host, about: &About, now: &str, cancel: &Cancel) -> Resu
     let v = serde_json::from_str(&out.stdout).map_err(|_| format!("the npm registry's answer about {} could not be read", about.name))?;
     Ok(pick(&v, about, now, crate::packages::now_ms()))
 }
-fn pick(v: &Value, about: &About, now: &str, at_ms: u64) -> Option<String> {
-    // Most bad versions are found and taken back within days.
-    const OLD: u64 = 48 * 3_600_000;
-    let known = v["versions"].as_object();
-    known.into_iter().flatten().filter(|(n, x)| !n.contains('-') && x["deprecated"].as_str().is_none_or(str::is_empty))
-        .filter(|(n, _)| v["time"][n.as_str()].as_str().and_then(crate::notices::ms).is_some_and(|t| t + OLD <= at_ms)).map(|(n, _)| n.as_str())
-        .chain([about.version]).max_by(|a, b| crate::packages::compare(a, b)).filter(|n| crate::packages::compare(n, now).is_gt()).map(String::from)
+fn pick(v: &Value, about: &About, now: &str, at_ms: u64) -> Newer {
+    let known = v["versions"].as_object().into_iter().flatten().filter(|(n, x)| !n.contains('-') && x["deprecated"].as_str().is_none_or(str::is_empty));
+    sift(known.filter_map(|(n, _)| Some((n.as_str(), v["time"][n.as_str()].as_str().and_then(crate::notices::ms)?))), about.version, now, at_ms)
+}
+/// Err when Safe Chain is there and one of the packages in this lockfile is known malware, or when it cannot tell.
+fn cleared(host: &dyn Host, lock: &Value, cancel: &Cancel) -> Result<(), String> {
+    let Some(g) = GATES.iter().find_map(|g| installed(host, g.about()).map(|there| there.then_some(g)).transpose()) else { return Ok(()) };
+    let all: Vec<(String, String)> = lock["packages"].as_object().into_iter().flatten().filter_map(|(k, x)| {
+        let name = x["name"].as_str().or(k.rsplit_once("node_modules/").map(|n| n.1))?;
+        Some((name.to_string(), x["version"].as_str()?.to_string()))
+    }).collect();
+    g?.vet(host, &all, cancel)
 }
 
 /// Replaces UanOps's own copy with this version, which has to show that it works. If not, the old one comes back.
@@ -247,7 +286,10 @@ pub fn update(host: &dyn Host, about: &About, to: &str, cancel: &Cancel) -> Resu
     let d = folder(host, about)?;
     let old = ["package.json", "package-lock.json"].map(|f| (f, host.read_file(&format!("{d}/{f}"))));
     let new = || {
-        if to == about.version { install(host, about, cancel)? } else { untried(host, about, &d, to, cancel)? }
+        if to == about.version {
+            cleared(host, &serde_json::from_str(about.lock).map_err(|e| e.to_string())?, cancel)?;
+            install(host, about, cancel)?
+        } else { untried(host, about, &d, to, cancel)? }
         works(host, about, to, cancel)
     };
     new().or_else(|e| {
@@ -256,7 +298,7 @@ pub fn update(host: &dyn Host, about: &About, to: &str, cancel: &Cancel) -> Resu
         }
         // Not stopped by what stopped the update.
         clean(host, about, &d, &Cancel::default()).map_err(|again| format!("{e}. The old version could not be put back: {again}"))?;
-        Err(format!("{e}. The old version is back."))
+        Err(format!("{}. The old version is back.", e.trim_end_matches('.')))
     })
 }
 /// A version that came out after this UanOps. None of it runs before npm has confirmed who published it.
@@ -275,6 +317,8 @@ fn untried(host: &dyn Host, about: &About, d: &str, to: &str, cancel: &Cancel) -
     let _ = files::remove_in(host, d, "package-lock.json");
     npm(&["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], &format!("{} {to} could not be looked up", about.name))?;
     let mut lock: Value = serde_json::from_str(&host.read_file(&format!("{d}/package-lock.json"))?).map_err(|e| e.to_string())?;
+    // Before a single file of it is here.
+    cleared(host, &lock, cancel)?;
     // One that brings the list of what it needs itself is checked by its own checksum, as in the lockfile UanOps comes with.
     let own = format!("node_modules/{}", about.package);
     if lock["packages"][&own]["hasShrinkwrap"] == true {
@@ -366,6 +410,8 @@ impl Gate for SafeChain {
             else if let Some(name) = l.strip_prefix("- ").and_then(|l| l.split_whitespace().next()).filter(|n| n.contains('@')) {
                 match list { 1 => { bad.insert(name); } 2 => { new.insert(name); } _ => {} }
             } else if !l.is_empty() { list = 0 }
+            // As npm passes on the refusal of a single file.
+            if let Some((name, _)) = l.split_once("minimum package age (").and_then(|x| x.1.split_once(')')) { new.insert(name); }
             young |= l.contains("suppressed during package metadata");
         }
         let names = |s: BTreeSet<&str>| s.into_iter().collect::<Vec<_>>().join(", ");
@@ -481,7 +527,10 @@ impl Scanner for CveLite {
         let bin = found(host, &CVE_LITE)?.ok_or("CVE Lite is not installed where this project is")?;
         let (seen, _) = self.overrides(host, p, &bin, &[], cancel)?;
         let mut all = mended(&seen["findings"], "");
-        let ours = remedies(host, p, &seen["findings"]);
+        // What the person called a false alarm is left alone.
+        let false_alarm = |o: &Remedy| p.false_alarms.iter().any(|m| m.rule == o.rule && m.package == o.package && m.key == last(&o.at));
+        let remedies = |v: &Value| remedies(host, p, v).into_iter().filter(|o| !false_alarm(o)).collect::<Vec<_>>();
+        let ours = remedies(&seen["findings"]);
         // An override in a section that is not read is also one that is not applied: moving it settles both.
         let rule = if rule.is_some_and(|r| ours.iter().any(|o| o.rule == r && o.what == What::Move)) { Some(MOVE) } else { rule };
         let own = rule.is_none_or(|r| all.iter().any(|m| m.rule == r));
@@ -497,7 +546,7 @@ impl Scanner for CveLite {
                 all.extend(mended(&v["fixReport"]["appliedPatches"], "patches"));
                 let left = self.overrides(host, p, &bin, &[], cancel)?.0;
                 // What it says, but leaves to people. After its own edits, because those can move or remove an override.
-                ours = remedies(host, p, &left["findings"]);
+                ours = remedies(&left["findings"]);
                 if !mended(&left["findings"], "").iter().any(|m| rule.is_none_or(|r| m.rule == r)) {
                     break;
                 }
@@ -556,6 +605,8 @@ impl What {
     }
 }
 struct Remedy {
+    /// Its place in package.json: a package can have more than one override.
+    at: String,
     rule: String,
     package: String,
     what: What,
@@ -580,11 +631,39 @@ fn remedies(host: &dyn Host, p: &Project, findings: &Value) -> Vec<Remedy> {
         } else {
             let mut of = locked.as_ref()?.iter().filter(|(n, _)| n == package).peekable();
             of.peek()?;
-            let right = of.all(|(_, v)| crate::packages::in_range(v, asked));
+            // Versions the override is not about do not have to follow it. Where that is not certain, they count.
+            let only = alarms::selector(&last(at), package).flatten();
+            let right = of.all(|(_, v)| alarms::allows(asked, v).unwrap_or_else(|| crate::packages::in_range(v, asked)) || only.as_ref().is_some_and(|o| alarms::allows(o, v) == Some(false)));
             // Rule OA006 alone only suspects that it is not applied.
             if !right { What::Apply } else if fits { What::Unused } else if rule == "OA008" || findings.as_array()?.iter().any(|o| o["ruleId"] == "OA008" && o["package"]["name"] == package) { What::Reinstall } else { return None }
         };
-        Some(Remedy { rule: rule.into(), package: package.into(), what })
+        Some(Remedy { at: at.into(), rule: rule.into(), package: package.into(), what })
+    }).collect()
+}
+/// The key at the end of a JSON pointer.
+fn last(at: &str) -> String {
+    at.rsplit('/').next().unwrap_or_default().replace("~1", "/").replace("~0", "~")
+}
+/// What speaks for and against each finding about an override, in their order. None where it is not about one that can be read.
+fn evidence(host: &dyn Host, p: &Project, findings: &[&Value]) -> Vec<Option<Evidence>> {
+    let read = |f: &str| host.read_file(&format!("{}/{f}", p.path)).ok();
+    let pkg: Value = read("package.json").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let yaml = read("pnpm-workspace.yaml").map(|y| crate::packages::yaml_overrides(&y)).unwrap_or_default();
+    let Some(manager) = crate::packages::look(host, &p.path).ok().and_then(|l| l.1) else { return vec![None; findings.len()] };
+    let Some(locked) = crate::stale::locked(host, &p.path, manager).ok() else { return vec![None; findings.len()] };
+    let fits = crate::stale::stale(host, &p.path, manager).is_ok_and(|s| s.is_empty());
+    let tool = format!("{} {}", CVE_LITE.name, version(host, &CVE_LITE).ok().flatten().unwrap_or_default()).trim().to_string();
+    let npmrc = read(".npmrc").unwrap_or_default();
+    findings.iter().map(|f| {
+        let (at, package) = (f["location"]["jsonPath"].as_str()?, f["package"]["name"].as_str()?);
+        let key = last(at);
+        let to = pkg.pointer(at).and_then(Value::as_str).map(String::from).or_else(|| yaml.iter().find(|(k, _)| *k == key).map(|x| x.1.clone()))?;
+        // Below another package it only holds for what that one brings in.
+        let deep = at.split('/').skip_while(|s| !["overrides", "resolutions"].contains(s)).count() > 2;
+        let key = if deep { at.split('/').skip_while(|s| !["overrides", "resolutions"].contains(s)).skip(1).map(last).collect::<Vec<_>>().join(">") } else { key };
+        let copies: Vec<String> = locked.iter().filter(|(n, _)| n == package).map(|x| x.1.clone()).collect();
+        let h = Hygiene { rule: f["ruleId"].as_str()?.into(), severity: Severity::Info, package: package.into(), message: String::new(), details: f["details"].as_str().unwrap_or_default().into(), url: None, mend: None, reinstall: false, evidence: None };
+        Some(Evidence { tool: tool.clone(), manager: manager.into(), private: alarms::private(&npmrc, package), ..alarms::weigh(&h, &key, &to, &copies, fits) })
     }).collect()
 }
 /// The highest major version that a package asking for it accepts. It is only in the text of the finding, and it does not
@@ -677,12 +756,21 @@ impl CveLite {
         // Its exit code also says whether it found something, so the report itself is what counts.
         read_cve_lite(&report, &format!("{}{}", out.stdout, out.stderr)).map(|mut r| {
             let v: Value = serde_json::from_str(&report).unwrap_or_default();
+            // In the order of the report, as they were read. CVE Lite fixes what it can for a whole rule at once, which could
+            // not leave out a single one, so those cannot be marked.
+            let about: Vec<&Value> = v["overrideFindings"].as_array().into_iter().flatten().filter(|o| [&o["ruleId"], &o["package"]["name"]].iter().all(|t| t.as_str().is_some_and(|s| !s.is_empty()))).collect();
+            for (h, e) in r.overrides.iter_mut().zip(evidence(host, p, &about)).filter(|(h, _)| h.mend.is_none()) {
+                h.evidence = e;
+            }
             for o in remedies(host, p, &v["overrideFindings"]) {
                 if o.what == What::Unused {
-                    r.overrides.retain(|h| h.rule != o.rule || h.package != o.package);
+                    let key = last(&o.at);
+                    // Unless the versions it complains of are none of this override's business: then there is nothing lying about.
+                    r.overrides.retain(|h| h.rule != o.rule || h.package != o.package || h.evidence.as_ref().is_some_and(|e| e.proven || e.key != key));
                     continue;
                 }
-                for h in r.overrides.iter_mut().filter(|h| h.rule == o.rule && h.package == o.package) {
+                let key = last(&o.at);
+                for h in r.overrides.iter_mut().filter(|h| h.rule == o.rule && h.package == o.package && h.evidence.as_ref().is_none_or(|e| e.key == key || e.key.ends_with(&format!(">{key}")))) {
                     if o.what == What::Reinstall { h.reinstall = true } else { h.mend = Some(o.what.told()) }
                 }
             }
@@ -862,7 +950,7 @@ fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
             details: text(&o["details"]).unwrap_or_default(),
             url: text(&o["references"][0]),
             mend: mended(&Value::Array(vec![o.clone()]), "").pop().map(|m| m.how),
-            rule, package, reinstall: false,
+            rule, package, reinstall: false, evidence: None,
         });
     }
     for m in v["maintenanceFindings"].as_array().into_iter().flatten() {
@@ -877,7 +965,7 @@ fn read_cve_lite(report: &str, said: &str) -> Result<Report, Miss> {
         }
         out.overrides.push(Hygiene {
             message: "Package that is given up, or holds back a fix".into(), severity: Severity::parse(m["severity"].as_str().unwrap_or("")), details: says.join(" "),
-            url: Some(format!("https://www.npmjs.com/package/{package}")), mend: None, rule, package, reinstall: false,
+            url: Some(format!("https://www.npmjs.com/package/{package}")), mend: None, rule, package, reinstall: false, evidence: None,
         });
     }
     Ok(out)
@@ -1012,6 +1100,30 @@ mod tests {
         assert_eq!(of(&all)[0], r("OA008", "low", What::Move));
     }
 
+    /// As CVE Lite reports overrides that are only about some versions, and pnpm follows them.
+    #[test]
+    fn an_override_for_some_versions_is_not_called_unapplied() {
+        let tmp = TempDir::new();
+        let app = tmp.0.join("app");
+        std::fs::create_dir_all(app.join("node_modules/.pnpm")).unwrap();
+        let put = |f: &str, t: &str| std::fs::write(app.join(f), t).unwrap();
+        put("package.json", r#"{ "pnpm": { "overrides": { "net@^10": "11.0.10", "ver@<6.3.2": "^6.3.2", "old": ">=2.0.0", "a>net": "11.0.10" } } }"#);
+        let lock = "lockfileVersion: '9.0'\n\npackages:\n\n  net@3.1.5:\n    resolution: {integrity: sha512-x}\n\n  net@11.0.10:\n    resolution: {integrity: sha512-x}\n\n  ver@6.3.2:\n    resolution: {integrity: sha512-x}\n\n  ver@7.8.6:\n    resolution: {integrity: sha512-x}\n\n  old@1.0.0:\n    resolution: {integrity: sha512-x}\n";
+        put("pnpm-lock.yaml", lock);
+        put("node_modules/.pnpm/lock.yaml", lock);
+        let mut p: Project = serde_json::from_value(json!({ "id": "app", "name": "A", "path": app, "port": 1, "category": "X" })).unwrap();
+        let host = LocalHost::at(&tmp.0);
+        let f = |key: &str, package: &str, details: &str| json!({ "ruleId": "OA008", "package": { "name": package }, "location": { "jsonPath": format!("/pnpm/overrides/{key}") }, "details": details });
+        let all = json!([f("net@^10", "net", "net 3.1.5 is below"), f("ver@<6.3.2", "ver", "ver 7.8.6 is above"), f("old", "old", "old 1.0.0 is below"), f("a>net", "net", "net 3.1.5 is below")]);
+        let list: Vec<&Value> = all.as_array().unwrap().iter().collect();
+        let e: Vec<Evidence> = evidence(&host, &p, &list).into_iter().map(Option::unwrap).collect();
+        assert_eq!(e.iter().map(|e| (e.key.as_str(), e.to.as_str(), e.proven)).collect::<Vec<_>>(), [("net@^10", "11.0.10", true), ("ver@<6.3.2", "^6.3.2", true), ("old", ">=2.0.0", false), ("a>net", "11.0.10", false)]);
+        let applied = |p: &Project| remedies(&host, p, &all).into_iter().filter(|r| r.what == What::Apply).map(|r| last(&r.at)).collect::<Vec<_>>();
+        assert_eq!(applied(&p), ["old", "a>net"], "Fix leaves what works alone");
+        p.path = "/nowhere".into();
+        assert_eq!(evidence(&host, &p, &list), vec![None; 4]);
+    }
+
     #[test]
     #[ignore = "installs from npm"]
     fn a_tool_is_updated_or_put_back() {
@@ -1025,10 +1137,13 @@ mod tests {
             assert!(update(&host, tool, "999.0.0", &go).unwrap_err().ends_with("The old version is back."));
             assert_eq!(version(&host, tool).unwrap().as_deref(), Some(other));
             works(&host, tool, other, &go).unwrap();
-            assert!(crate::packages::compare(&newer(&host, tool, other, &go).unwrap().unwrap(), other).is_gt());
+            assert!(crate::packages::compare(&newer(&host, tool, other, &go).unwrap().to.unwrap(), other).is_gt());
             update(&host, tool, tool.version, &go).unwrap();
             assert_eq!(version(&host, tool).unwrap().as_deref(), Some(tool.version));
         }
+        // Now with the real Safe Chain, which looks everything up first.
+        update(&host, &CVE_LITE, "1.49.0", &go).unwrap();
+        assert_eq!(version(&host, &CVE_LITE).unwrap().as_deref(), Some("1.49.0"));
     }
 
     #[test]
@@ -1037,9 +1152,38 @@ mod tests {
         let now = crate::notices::ms(&day(20)).unwrap();
         let v = json!({ "versions": { "1.50.0": {}, "1.51.0": {}, "1.52.0": { "deprecated": "broken" }, "1.53.0": {}, "2.0.0-beta.1": {} },
             "time": { "1.50.0": day(1), "1.51.0": day(10), "1.52.0": day(11), "1.53.0": day(19), "2.0.0-beta.1": day(2) } });
-        assert_eq!(pick(&v, &CVE_LITE, "1.49.0", now).as_deref(), Some("1.51.0"));
-        assert_eq!(pick(&v, &CVE_LITE, "1.51.0", now), None);
-        assert_eq!(pick(&json!({}), &CVE_LITE, "1.49.0", now).as_deref(), Some(CVE_LITE.version), "the one this UanOps was tried with needs no wait");
+        let x = Soon { version: "1.53.0".into(), out_ms: crate::notices::ms(&day(19)).unwrap() };
+        assert_eq!(x.from_ms(), crate::notices::ms(&day(21)).unwrap());
+        let soon = Some(x);
+        assert_eq!(pick(&v, &CVE_LITE, "1.49.0", now), Newer { to: Some("1.51.0".into()), soon: soon.clone() });
+        assert_eq!(pick(&v, &CVE_LITE, "1.51.0", now), Newer { to: None, soon }, "what is too new is said, not hidden");
+        assert_eq!(pick(&v, &CVE_LITE, "1.51.0", crate::notices::ms(&day(21)).unwrap()), Newer { to: Some("1.53.0".into()), soon: None });
+        assert_eq!(pick(&v, &CVE_LITE, "1.53.0", now), Newer::default());
+        assert_eq!(pick(&json!({}), &CVE_LITE, "1.49.0", now).to.as_deref(), Some(CVE_LITE.version), "the one this UanOps was tried with needs no wait");
+    }
+
+    #[test]
+    fn a_tool_is_not_updated_to_known_malware() {
+        let tmp = TempDir::new();
+        let (host, go) = (LocalHost::at(&tmp.0), Cancel::default());
+        let lock = json!({ "packages": { "": { "name": "uanops-tool" }, "node_modules/a": { "version": "1.0.0" }, "node_modules/a/node_modules/@b/c": { "version": "2.0.0" }, "node_modules/other": { "name": "real", "version": "3.0.0" } } });
+        assert_eq!(cleared(&host, &lock, &go), Ok(()), "without Safe Chain there is no list to go by");
+        let modules = std::path::PathBuf::from(folder(&host, &SAFE_CHAIN).unwrap()).join("node_modules");
+        let list = modules.join("@aikidosec/safe-chain/src/scanning/malwareDatabase.js");
+        for d in [modules.join(".bin"), list.parent().unwrap().into()] { std::fs::create_dir_all(d).unwrap(); }
+        std::fs::write(modules.join("@aikidosec/safe-chain/package.json"), r#"{"type":"module"}"#).unwrap();
+        let bin = modules.join(".bin").join(SAFE_CHAIN.bin);
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        assert!(std::process::Command::new("chmod").arg("+x").arg(&bin).status().unwrap().success());
+        let knows = |bad: &str| std::fs::write(&list, format!("export const openMalwareDatabase = async () => ({{ isMalware: (n, v) => n + '@' + v === '{bad}' }})")).unwrap();
+        knows("nothing@1.0.0");
+        assert_eq!(cleared(&host, &lock, &go), Ok(()));
+        for bad in ["@b/c@2.0.0", "real@3.0.0"] {
+            knows(bad);
+            assert!(cleared(&host, &lock, &go).unwrap_err().contains(&format!("known malware: {bad}")));
+        }
+        std::fs::write(&list, "throw new Error('no network')").unwrap();
+        assert!(cleared(&host, &lock, &go).unwrap_err().contains("nothing was installed"), "a list that cannot be read is no all-clear");
     }
 
     #[test]
@@ -1221,6 +1365,7 @@ echo '{{"complete":true,"findings":[]}}' > cve-lite-scan-1.json
         let both = "Safe-chain: blocked 1 malicious package downloads:\n - @x/bad@1.0.0 (https://registry.npmjs.org/bad.tgz)\n\nSafe-chain: Exiting without installing malicious packages.\n - not-this@1.0.0\n";
         assert!(said(both).unwrap().ends_with("malware: @x/bad@1.0.0"));
         assert!(said("Safe-chain: blocked 1 direct package download request(s) due to minimum package age:\n - next@16.9.0 (https://x)").unwrap().contains("48 hours: next@16.9.0"));
+        assert!(said("npm error 403 403 Forbidden - blocked by safe-chain direct download minimum package age (minimatch@11.0.31) - GET https://registry.npmjs.org/minimatch/-/minimatch-11.0.31.tgz").unwrap().contains("48 hours: minimatch@11.0.31"));
         assert!(said("Failed to check for malicious packages: Error fetching NPM_MALWARE_LIST").unwrap().contains("let nothing through"));
         assert_eq!(said("npm error code ERESOLVE\n - some@1.0.0"), None);
     }

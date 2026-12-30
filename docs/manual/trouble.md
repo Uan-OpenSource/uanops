@@ -22,11 +22,17 @@ On the project's **Overview**, **Clear** removes the Next.js build cache and **D
 
 ## A scan is incomplete
 
-UanOps shows which part failed. Usually the network was the reason. Scan again. Until it works, that project is not shown as clean.
+**Packages** and **Security** of the project show which part failed and why, and the button beside it copies that. Usually the network was the reason. Scan again. Until it works, that project is not shown as clean.
 
 ## An update was interrupted
 
 If UanOps was closed during an update, it notices the next time. **Put it back** restores the versions that were there.
+
+## A registry refuses the login
+
+Private packages need a login. An `.npmrc` often reads it from a variable, such as `GITHUB_TOKEN`. Before an update, UanOps asks that registry whether it wants a login. If it does and the variable is not set, the update does not begin, and UanOps says which one it is. Set it in the file your shell reads when it starts, such as `~/.bashrc`, and open UanOps again. Or set it on the project's **Settings**, under **Environment variables**.
+
+If an install is refused later on, everything is put back. If the packages could not be put back, **Packages** says why. Solve that, and press **Put it back**.
 
 ## A project cannot be reached
 

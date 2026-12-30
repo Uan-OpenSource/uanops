@@ -100,6 +100,11 @@ pub(super) fn check(x: &App, done: &Patch, c: &Check) -> String {
     out + &format!("\nOutput:\n```\n{}\n```\n", c.output.trim_end())
 }
 
+/// Why the scan of this project is incomplete.
+pub(super) fn incomplete(x: &App) -> String {
+    format!("The scan of this project's packages is incomplete.\n\n{}\n{}\n", place(x), x.scan_problem.as_deref().unwrap_or_default())
+}
+
 /// What the browser says about a project in development.
 pub(super) fn browser(x: &App, all: &[Said]) -> String {
     let mut out = format!("Fix what the browser reports about this site. It runs in development.\n\n{}", place(x));
@@ -155,6 +160,12 @@ mod tests {
         let known = safe(&s, "a", text);
         assert!(!known.contains("pw12345") && !known.contains("Look this over"), "{known}");
         assert!(safe(&s, "b", text).contains("Look this over"), "the values of one project say nothing about another");
+    }
+
+    #[test]
+    fn an_incomplete_scan_says_which_project_and_why() {
+        let x = App { name: "Tidepool".into(), path: "/home/me/tidepool".into(), scan_problem: Some("pnpm outdated: no ${TOKEN}; pnpm audit: 401".into()), ..App::default() };
+        assert_eq!(incomplete(&x), "The scan of this project's packages is incomplete.\n\nProject: Tidepool\nFolder: /home/me/tidepool\n\npnpm outdated: no ${TOKEN}; pnpm audit: 401\n");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::events::{Area, How, note, told};
 use crate::stale::{MARK, Stale, locked, stale};
 use crate::lint::{self, Linted, NoLint};
 use crate::record;
+use crate::refused;
 use crate::tools::{self, Gate, Mend, Scanner};
 use crate::host::files::{self, Files};
 use crate::host::{Cancel, End, Host, Output, Run, RunLog};
@@ -141,6 +142,9 @@ pub struct Patch {
     /// The packages with install scripts that were there before, for an undo. None in updates from before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built: Option<Vec<Built>>,
+    /// Why it could not be put back. None when UanOps was closed in the middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<String>,
 }
 impl Patch {
     /// Its packages are what the project has now, or had until someone changed them again.
@@ -166,7 +170,7 @@ impl Patch {
     pub fn doubt(&self) -> Option<String> {
         match self.stage {
             Stage::Applied => {}
-            Stage::Interrupted => return Some("The update was interrupted".into()),
+            Stage::Interrupted => return Some(if self.stuck.is_some() { "The update could not be put back" } else { "The update was interrupted" }.into()),
             _ => return Some("No update is waiting".into()),
         }
         self.failing(true).map(|f| format!("{f} since the update")).or_else(|| (!self.still.is_empty()).then(|| format!("Still vulnerable: {}", self.still.join(", "))))
@@ -208,16 +212,42 @@ pub fn change(u: &Update) -> Result<Vec<Change>, String> {
     }
 }
 
-/// Ticked for the person to begin with: vulnerabilities that can be fixed without a new major version, as far as is known.
-/// What was found too new the last time this was tried, and still is. A version nobody tried yet is not known to be.
-pub fn too_new<'a>(past: &'a [Patch], p: &Project, manager: &str, u: &Update) -> Option<&'a Skipped> {
+/// Which of these updates would be refused now for being too new, for the list to say so before anyone tries them.
+/// Empty when that cannot be told: the install is watched all the same.
+pub(crate) fn waits(host: &dyn Host, p: &Project, manager: &str, updates: &[Update], cancel: &Cancel) -> Vec<Skipped> {
+    let refused = !p.gates.is_empty() || manager == "yarn";
+    if !refused || managers::may_ask(host, &p.path, manager).is_err() {
+        return Vec::new();
+    }
+    let (gate, wait) = (tools::gate(host, p).ok().flatten(), usable(host, p, manager, cancel).ok().flatten());
+    let able: Vec<Update> = updates.iter().filter(|u| change(u).is_ok()).cloned().collect();
+    if able.is_empty() || gate.is_none() && wait.is_none() {
+        return Vec::new();
+    }
+    hold_back(host, p, gate, wait.as_ref(), &able, cancel).map_or(Vec::new(), |(_, skipped)| skipped)
+}
+fn still(k: &Skipped, u: &Update) -> bool {
+    k.package == u.package && k.hours() > 0 && (k.needs != k.package || u.to.as_ref().is_none_or(|t| *t == k.version))
+}
+/// What keeps this update from being made at all for now: found by the scan, or the last time it was tried.
+pub fn too_new<'a>(past: &'a [Patch], scan: &'a packages::Scan, p: &Project, u: &Update) -> Option<&'a Skipped> {
     // Yarn waits by itself; elsewhere it is the gate that refuses.
-    if p.gates.is_empty() && manager != "yarn" {
+    if p.gates.is_empty() && scan.manager != "yarn" {
         return None;
     }
-    past.iter().flat_map(|l| &l.skipped).find(|k| k.package == u.package && k.hours() > 0 && (k.needs != k.package || u.to.as_ref().is_none_or(|t| *t == k.version)))
+    match scan.late.iter().find(|k| still(k, u)) {
+        // It can be made, and goes to an older version.
+        Some(k) => k.took.is_none().then_some(k),
+        None => past.iter().flat_map(|l| &l.skipped).find(|k| still(k, u)),
+    }
+}
+/// The newest version is too new, but this update can go to an older one meanwhile, named in `took`.
+pub fn meanwhile<'a>(scan: &'a packages::Scan, p: &Project, u: &Update) -> Option<&'a Skipped> {
+    let refused = !p.gates.is_empty() || scan.manager == "yarn";
+    scan.late.iter().find(|k| refused && still(k, u) && k.took.is_some())
 }
 
+/// Ticked for the person to begin with: vulnerabilities that can be fixed without a new major version, as far as is known.
 pub fn suggested(u: &Update) -> bool {
     u.severity.is_some() && u.size != Size::Major && u.holders.is_empty() && (u.from.is_some() || u.to.is_none()) && change(u).is_ok()
 }
@@ -301,17 +331,106 @@ fn lowest(range: &str) -> Option<&str> {
     (!range.contains("||") && v.starts_with(|c: char| c.is_ascii_digit())).then_some(v)
 }
 
+fn view(host: &dyn Host, p: &Project, settled: bool, what: &str, fields: &[&str], cancel: &Cancel) -> Option<Output> {
+    let mut run = Run::new([&["npm", "view", "--json", "--", what], fields].concat()).cwd(&p.path).timeout(SHORT);
+    run.bare = !settled;
+    if settled {
+        run.env = p.env.clone();
+    }
+    host.run(&run, cancel).ok().filter(Output::ok)
+}
+
+/// What has to happen for overrides that were changed.
+#[derive(Debug, Default, PartialEq)]
+struct Follow {
+    /// Packages with a version in the lockfile that does not fit, or where that is not known. npm leaves those as they are, the others take the newest.
+    names: Vec<String>,
+    /// The version each has to go to behind a gate, because the newest may be too new.
+    pins: BTreeMap<String, String>,
+    /// What is too new, with the version taken instead, or none when nothing else fits.
+    late: Vec<Skipped>,
+}
+fn follow(host: &dyn Host, p: &Project, manager: &str, gate: Option<&dyn Gate>, pkg: &Value, changed: &[String], cancel: &Cancel) -> Follow {
+    let copies = copies(host, p, manager);
+    let fits = |name: &str| {
+        let range = forced_now(pkg, manager, name)?;
+        copies.as_ref()?.iter().filter(|c| c.0 == name).try_fold(true, |all, c| Some(all & crate::alarms::allows(&range, &c.1)?))
+    };
+    let mut out = Follow { names: changed.iter().filter(|n| fits(n) != Some(true)).cloned().collect::<BTreeSet<_>>().into_iter().collect(), ..Default::default() };
+    let Some(gate) = gate.filter(|_| !out.names.is_empty()) else { return out };
+    let settled = managers::settled(host, &p.path);
+    // Newest first, with the date of each. What cannot be looked up is left to the package manager, and for the gate to judge.
+    let known: BTreeMap<String, Vec<(String, String)>> = crate::status::parallel(&out.names, 6, |n| {
+        let range = forced_now(pkg, manager, n)?;
+        let v: Value = serde_json::from_str(&view(host, p, settled, n, &["version", "versions", "time"], cancel)?.stdout).ok()?;
+        let mut all: Vec<(String, String)> = v["versions"].as_array()?.iter().filter_map(Value::as_str).filter(|x| !x.contains('-') && crate::alarms::allows(&range, x) == Some(true))
+            .filter_map(|x| Some((x.to_string(), v["time"][x].as_str()?.to_string()))).collect();
+        all.sort_by(|a, b| compare(&b.0, &a.0));
+        all.truncate(40);
+        Some((n.clone(), all))
+    }).into_iter().flatten().filter(|(_, all)| !all.is_empty()).collect();
+    let ask: Vec<_> = known.iter().flat_map(|(n, all)| all.iter().map(move |(v, date)| (n.clone(), v.clone(), date.clone()))).collect();
+    let Some(young) = (!ask.is_empty()).then(|| gate.young(host, &p.rules, &ask, cancel).ok()).flatten() else { return out };
+    let until = |n: &str, v: &str| young.iter().find(|y| y.0 == n && y.1 == v).map(|y| y.2);
+    let mut older = BTreeMap::new();
+    for (n, all) in &known {
+        match all.iter().find(|(v, _)| until(n, v).is_none()) {
+            Some((v, _)) if *v == all[0].0 => { out.pins.insert(n.clone(), v.clone()); }
+            Some((v, _)) => { older.insert(n.clone(), v.clone()); }
+            None => {}
+        }
+    }
+    // The release that is too new may be the one that repairs it.
+    let bad = if older.is_empty() { Ok(BTreeSet::new()) } else { packages::vulnerable(host, p, &older, cancel) };
+    for (n, all) in &known {
+        let took = older.get(n).filter(|_| bad.as_ref().is_ok_and(|b| !b.contains(n))).cloned();
+        if out.pins.contains_key(n) {
+            continue;
+        }
+        // Nothing fits before the first of them is old enough. One with a known vulnerability is no choice either.
+        let wait = if older.contains_key(n) { Some((&all[0].0, until(n, &all[0].0))) } else { all.iter().map(|(v, _)| (v, until(n, v))).min_by_key(|x| x.1) };
+        let Some((version, Some(until_ms))) = wait else { continue };
+        out.late.push(Skipped { package: n.clone(), needs: n.clone(), version: version.clone(), until_ms, took: took.clone() });
+        match took {
+            Some(v) => { out.pins.insert(n.clone(), v); }
+            None => out.names.retain(|x| x != n),
+        }
+    }
+    out
+}
+/// package.json with these exact versions, for one install. npm wants the project's own range and an override to agree.
+fn pinned(pkg: &Value, manager: &str, pins: &BTreeMap<String, String>) -> Result<Value, String> {
+    let mut pkg = pkg.clone();
+    for (n, v) in pins {
+        for at in SECTIONS {
+            if pkg[at][n].is_string() {
+                pkg[at][n] = v.as_str().into();
+            }
+        }
+        force(&mut pkg, None, manager, n, v)?;
+    }
+    Ok(pkg)
+}
+/// Yarn takes the newest version whenever the text of a range changes, also when the one it has fits. This has it keep that one.
+fn keep_fitting(host: &dyn Host, p: &Project, pkg: &Value, changed: &[String]) -> Result<(), String> {
+    let old = managers::lockfile(host, &p.path, "yarn")?;
+    let copies = crate::stale::locked_in(&old, "yarn").unwrap_or_default();
+    let lock = changed.iter().filter_map(|n| {
+        let range = forced_now(pkg, "yarn", n)?;
+        let best = copies.iter().filter(|c| c.0 == *n && crate::alarms::allows(&range, &c.1) == Some(true)).map(|c| &c.1).max_by(|a, b| compare(a, b))?;
+        Some((n, best, range))
+    }).fold(old.clone(), |lock, (n, v, range)| managers::also(&lock, n, v, &range));
+    if lock == old { Ok(()) } else { put(host, p, "yarn.lock", &lock) }
+}
+
 /// Splits off the updates that need a version the gate finds too new: one of them would stop the whole install.
 /// A routine one goes to the newest version that is old enough instead, when there is one that is fine.
 /// What cannot be looked up stays in, for the gate to judge.
 fn hold_back(host: &dyn Host, p: &Project, gate: Option<&dyn Gate>, wait: Option<&(u64, Vec<String>)>, updates: &[Update], cancel: &Cancel) -> Result<(Vec<Update>, Vec<Skipped>), String> {
     let wanted: Vec<Vec<Change>> = updates.iter().map(change).collect::<Result<_, _>>()?;
     let names: Vec<&str> = wanted.iter().flatten().map(|c| c.package.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
-    let view = |what: &str, fields: &[&str]| {
-        let mut run = Run::new([&["npm", "view", "--json", "--", what], fields].concat()).cwd(&p.path).timeout(SHORT);
-        run.env = p.env.clone();
-        host.run(&run, cancel).ok().filter(Output::ok)
-    };
+    let settled = managers::settled(host, &p.path);
+    let view = |what: &str, fields: &[&str]| view(host, p, settled, what, fields, cancel);
     let known: BTreeMap<&str, Value> = crate::status::parallel(&names, 6, |n| Some((*n, serde_json::from_str(&view(n, &["version", "versions", "time"])?.stdout).ok()?))).into_iter().flatten().collect();
     let version = |c: &Change| c.to.clone().or_else(|| known.get(c.package.as_str())?["version"].as_str().map(String::from));
     let dated = |name: &str, v: &str| Some((name.to_string(), v.to_string(), known.get(name)?["time"][v].as_str()?.to_string()));
@@ -655,7 +774,8 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
     let p = &tools::equipped(store, p)?;
     let say = |t: &str| tell(Said::Step(t));
     let updates = if let What::Updates(u) = what { u } else { &[] };
-    let mut changes = match what { What::Updates(u) => changes(u)?, What::Overrides(..) | What::Lint(_) => Vec::new() };
+    let mut changes = match what { What::Updates(u) => changes(u)?, What::Overrides(..) | What::Lint(_) => Vec::new(),
+        What::Spare(keys) => keys.iter().map(|k| Change { package: k.clone(), from: None, to: None, forced: false, severity: None, fixes: BTreeSet::new(), now: None, mended: Some("override removed".into()) }).collect() };
     let mut past = history(host, store, p)?;
     match past.first().map(|l| l.stage) {
         Some(Stage::Applied) => return Err("the last update is not committed yet: commit or undo it first".into()),
@@ -669,19 +789,26 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
     let manager = manager.ok_or("it has no lockfile yet: install it once and commit that first")?;
     let gate = tools::gate(host, p)?;
     let wait = usable(host, p, manager, cancel)?;
+    refused::before(host, p, locked(host, &p.path, manager).unwrap_or_default().into_iter().map(|(n, _)| n))?;
     let mut skipped = Vec::new();
     if matches!(what, What::Updates(_)) && (gate.is_some() || wait.is_some()) {
         say("Looking for versions that are too new");
         let keep;
         (keep, skipped) = hold_back(host, p, gate, wait.as_ref(), updates, cancel)?;
         if keep.is_empty() {
+            // Nothing is saved of an update that is not made, so the list has to learn it from here.
+            if let Some(mut s) = store.load_scan(&p.id) {
+                s.late.retain(|k| !skipped.iter().any(|n| n.package == k.package));
+                s.late.extend(skipped.iter().cloned());
+                let _ = store.save_scan(&p.id, &s);
+            }
             let all: Vec<String> = skipped.iter().map(|s| format!("{}: {}. {}.", s.package, s.what(), s.when())).collect();
             return Err(format!("{}{HELD}\n{}", gate.map_or("Yarn", |g| g.about().name), all.join("\n")));
         }
         changes = self::changes(&keep)?;
     }
     let mut notes = Vec::new();
-    let title = if let What::Overrides(..) = what { "fix overrides".to_string() } else if let What::Lint(_) = what { "set up Biome".into() } else { format!("update {}", changes.iter().map(|c| c.package.as_str()).collect::<Vec<_>>().join(" ")) };
+    let title = if let What::Overrides(..) = what { "fix overrides".to_string() } else if let What::Spare(_) = what { "remove overrides".into() } else if let What::Lint(_) = what { "set up Biome".into() } else { format!("update {}", changes.iter().map(|c| c.package.as_str()).collect::<Vec<_>>().join(" ")) };
     // Begins the log anew.
     let _ = host.run(&Run { log: Some(RunLog { id: log_id(&p.id), title, fresh: true }), ..Run::new([""; 0]) }, cancel);
 
@@ -706,6 +833,10 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
         if changes.is_empty() {
             return Err(format!("there is no override {} can fix by itself", tool.about().name));
         }
+        was = Some((known(&packages::scan_saved(host, store, p, false, cancel)?), copies(host, p, manager)));
+    }
+    if let What::Spare(_) = what {
+        say("Looking for known vulnerabilities");
         was = Some((known(&packages::scan_saved(host, store, p, false, cancel)?), copies(host, p, manager)));
     }
     let mut linted = None;
@@ -758,31 +889,80 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
 
     let here = built(host, p, manager)?;
     // From here on, leaving early means putting everything back. The record is there in case UanOps does not get to it.
-    past.insert(0, Patch { at_ms: now_ms(), stage: Stage::Begun, changes: changes.clone(), checks: vec![], still: vec![], unsure: false, skipped: skipped.clone(), notes: vec![], fingerprint: packages::look(host, &p.path)?.0, pull_request: None, linted: linted.clone() , built: Some(here.clone()) });
+    past.insert(0, Patch { at_ms: now_ms(), stage: Stage::Begun, changes: changes.clone(), checks: vec![], still: vec![], unsure: false, skipped: skipped.clone(), notes: vec![], fingerprint: packages::look(host, &p.path)?.0, pull_request: None, linted: linted.clone(), built: Some(here.clone()), stuck: None });
     past.truncate(KEEP);
     store.save_patches(&p.id, &past)?;
+    let laid_out = || (manager == "pnpm").then(|| refused::laid_out(host, p, &workspaces::of(host, &p.path).ok()?.into_iter().map(|m| m.dir).collect::<Vec<_>>(), MARK)).flatten();
+    let untouched = laid_out();
     // Packages of which the lockfile keeps a version that an override was to replace.
     let mut weak: Vec<String> = Vec::new();
+    // Overrides that did not go to the newest version, or were left as they were.
+    let mut late: Vec<Skipped> = Vec::new();
     let work = || -> Result<(Vec<Change>, Vec<String>, Ran), String> {
         let mut notes = Vec::new();
         let mut ours = |wrote: bool| ours(host, store, p, manager, &mut past, wrote);
         if let What::Overrides(tool, rule) = what {
             say("Fixing the overrides");
+            let old = host.read_file(&format!("{}/package.json", p.path))?;
             let r = tool.mend(host, p, rule, true, cancel)?;
             let _ = store.add_record(tool.about().id, &p.id, &r.record);
             if r.done.is_empty() {
                 return Err(format!("{} changed nothing", tool.about().name));
             }
-            let stay: Vec<String> = r.done.iter().filter(|m| !m.removed).map(|m| m.package.clone()).collect();
-            let again: Vec<String> = r.done.iter().filter(|m| m.again).map(|m| m.package.clone()).collect();
-            changes = mends(r.done);
+            let mut done = r.done;
+            let stay: Vec<String> = done.iter().filter(|m| !m.removed).map(|m| m.package.clone()).collect();
             ours(true)?;
+            let mut todo = Follow::default();
+            let mut text = String::new();
+            if !stay.is_empty() {
+                text = host.read_file(&format!("{}/package.json", p.path))?;
+                let read = |t: &str| serde_json::from_str::<Value>(t).map_err(|e| format!("package.json: {e}"));
+                let (was, mut pkg) = (read(&old)?, read(&text)?);
+                todo = follow(host, p, manager, gate, &pkg, &stay, cancel);
+                let out: Vec<String> = todo.late.iter().filter(|k| k.took.is_none()).map(|k| k.package.clone()).collect();
+                if !out.is_empty() {
+                    done.retain(|m| m.removed || !out.contains(&m.package));
+                    if done.is_empty() {
+                        let all: Vec<String> = todo.late.iter().map(|k| format!("{}: {}. {}.", k.package, k.what(), k.when())).collect();
+                        return Err(format!("{} holds back new releases, and there is nothing else to fix.\n{}", gate.map_or("Safe Chain", |g| g.about().name), all.join("\n")));
+                    }
+                    for n in &out {
+                        match forced_now(&was, manager, n) {
+                            Some(range) => force(&mut pkg, None, manager, n, &range)?,
+                            None => for at in ["/overrides", "/resolutions", "/pnpm/overrides"] {
+                                pkg.pointer_mut(at).and_then(Value::as_object_mut).map(|o| o.shift_remove(n));
+                            },
+                        }
+                    }
+                    text = lint::pretty(&text, &pkg)?;
+                }
+                if !out.is_empty() || !todo.pins.is_empty() {
+                    put(host, p, "package.json", &lint::pretty(&text, &pinned(&pkg, manager, &todo.pins)?)?)?;
+                }
+                if manager == "yarn" {
+                    keep_fitting(host, p, &pkg, &stay)?;
+                }
+                ours(true)?;
+            }
+            let again: Vec<String> = done.iter().filter(|m| m.again).map(|m| m.package.clone()).collect();
+            changes = mends(done);
             say("Installing");
             install(host, p, manager, false, cancel, &mut notes)?;
-            if manager == "npm" && !stay.is_empty() {
+            if manager == "npm" && !todo.names.is_empty() {
                 // As below: npm keeps what the lockfile says.
-                npm_update(host, p, stay, gate, cancel, &mut notes)?;
+                npm_update(host, p, todo.names, gate, cancel, &mut notes)?;
             }
+            if !todo.pins.is_empty() {
+                // The lockfile has the exact versions now, and keeps them when the overrides become ranges again.
+                ours(false)?;
+                put(host, p, "package.json", &text)?;
+                if manager == "yarn" {
+                    keep_fitting(host, p, &serde_json::from_str(&text).map_err(|e| format!("package.json: {e}"))?, &stay)?;
+                }
+                ours(true)?;
+                install(host, p, manager, false, cancel, &mut Vec::new())?;
+            }
+            late = todo.late;
             run_builds(host, store, p, manager, false, &here, Unsaid::Ask { keep: false }, cancel, &mut notes)?;
             ours(false)?;
             if !again.is_empty() {
@@ -792,6 +972,19 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
                     return Err(format!("{manager} still does not follow the override of {}. Look for a version of the package that brings it in.", left.join(", ")));
                 }
             }
+            if let Some((_, old)) = &was {
+                notes.push(moved(old, &copies(host, p, manager)));
+            }
+            return Ok((changes, notes, run(Some(&before))?));
+        }
+        if let What::Spare(keys) = what {
+            say("Removing the overrides");
+            crate::needed::remove(host, p, manager, keys)?;
+            ours(true)?;
+            say("Installing");
+            install(host, p, manager, false, cancel, &mut notes)?;
+            run_builds(host, store, p, manager, false, &here, Unsaid::Ask { keep: false }, cancel, &mut notes)?;
+            ours(false)?;
             if let Some((_, old)) = &was {
                 notes.push(moved(old, &copies(host, p, manager)));
             }
@@ -883,7 +1076,10 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
         Ok(done) => done,
         Err(e) => {
             say("Putting everything back");
-            distrust(host, p, manager);
+            // When a registry refused, pnpm has not begun to change anything. Installing again would ask that registry once more.
+            if untouched.is_none() || laid_out() != untouched {
+                distrust(host, p, manager);
+            }
             return Err(match keep(host, p, &past[0].fingerprint, false).and_then(|kept| restore(host, store, p, manager, &past[0]).map(|_| kept)) {
                 Ok(kept) => {
                     past.remove(0);
@@ -891,11 +1087,16 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
                     record::add(host, store, p, "put_back", json!({ "summary": e.lines().next() }));
                     format!("{e}\n{}", kept.map_or("Nothing was changed.".into(), |k| format!("Everything was put back. {k}")))
                 }
-                Err(r) => format!("{e}\nPutting it back failed too: {r}"),
+                Err(r) => {
+                    past[0].stuck = Some(r.clone());
+                    store.save_patches(&p.id, &past)?;
+                    format!("{e}\nPutting it back failed too: {r}")
+                }
             });
         }
     };
     notes.extend(more);
+    skipped.extend(late);
 
     say("Scanning again");
     let fixes: BTreeSet<&String> = changes.iter().flat_map(|c| &c.fixes).collect();
@@ -924,7 +1125,7 @@ fn apply_unseen(host: &dyn Host, store: &dyn Store, p: &Project, what: What, can
         notes.push("package.json or the lockfile was changed while the checks ran. UanOps leaves that alone, so commit or undo this update with Git.".into());
     }
     let checks = commands.into_iter().zip(before).zip(after).map(|(((name, _), b), a)| Check { name, before: Some(b.0), after: Some(a.0), output: if a.0 { String::new() } else { a.1 } }).collect();
-    let patch = Patch { at_ms: now_ms(), stage: Stage::Applied, changes, checks, still, unsure, skipped, notes, fingerprint: std::mem::take(&mut past[0].fingerprint), pull_request: None, linted, built: Some(here) };
+    let patch = Patch { at_ms: now_ms(), stage: Stage::Applied, changes, checks, still, unsure, skipped, notes, fingerprint: std::mem::take(&mut past[0].fingerprint), pull_request: None, linted, built: Some(here), stuck: None };
     past[0] = patch.clone();
     store.save_patches(&p.id, &past)?;
     record::add(host, store, p, "applied", json!({ "summary": message(&patch).0, "changes": patch.changes, "checks": patch.checks.iter().map(|c| json!({ "name": c.name, "before": c.before, "after": c.after })).collect::<Vec<_>>(), "notRun": not_run(host, p), "stillVulnerable": patch.still }));
@@ -1023,6 +1224,8 @@ fn reached(changes: &[Change], before: &[(String, String)], after: &[(String, St
 enum What<'a> {
     Updates(&'a [Update]),
     Overrides(&'static dyn Scanner, Option<&'a str>),
+    /// Overrides to take out, by their keys.
+    Spare(&'a [String]),
     /// Biome, with the settings of another project or its own.
     Lint(Option<&'a str>),
 }
@@ -1050,6 +1253,27 @@ fn moved(old: &Option<BTreeSet<(String, String)>>, new: &Option<BTreeSet<(String
     let some: Vec<String> = names.iter().take(8).map(|n| format!("{n} from {} to {}", or(of(old, n)), or(of(new, n)))).collect();
     format!("{} package{} changed version: {}{}", names.len(), if names.len() == 1 { "" } else { "s" }, some.join(", "), if names.len() > 8 { " and others" } else { "" })
 }
+/// Puts it all back when a vulnerability came back without the overrides.
+fn unless_worse(host: &dyn Host, store: &dyn Store, p: &Project, done: Patch, tell: &dyn Fn(Said)) -> Result<Patch, String> {
+    if done.still.is_empty() {
+        return Ok(done);
+    }
+    tell(Said::Step("Putting everything back"));
+    let why = format!("{} would be vulnerable again without {}", done.still.join(", "), if done.changes.len() == 1 { "this override" } else { "these overrides" });
+    undo_unseen(host, store, p).map_err(|e| format!("{why}\nPutting it back failed too: {e}"))?;
+    Err(format!("{why}\nEverything was put back."))
+}
+/// Takes out overrides that the person chose, then installs and checks like an update. When a vulnerability comes back
+/// without them, everything is put back.
+pub fn drop_overrides(host: &dyn Host, store: &dyn Store, p: &Project, keys: &[String], cancel: &Cancel, tell: &dyn Fn(Said)) -> Result<Patch, String> {
+    if keys.is_empty() {
+        return Err("no override was chosen".into());
+    }
+    let r = apply_unseen(host, store, p, What::Spare(keys), cancel, tell).and_then(|done| unless_worse(host, store, p, done, tell));
+    let Ok(done) = &r else { return told(store, Area::Security, Some(&p.id), "", "Did not remove the overrides", r) };
+    note(store, Area::Security, Some(&p.id), if done.good() { How::Done } else { How::Warn }, &format!("Removed the overrides of {}", names(&keys.iter().map(String::as_str).collect::<Vec<_>>())), &[details(done), done.notes.clone()].concat().join("\n"));
+    r
+}
 /// Has a tool fix the overrides it can fix by itself, then installs and checks like an update. When a vulnerability comes
 /// back without them, everything is put back.
 pub fn mend(host: &dyn Host, store: &dyn Store, p: &Project, tool: &str, rule: Option<&str>, cancel: &Cancel, tell: &dyn Fn(Said)) -> Result<Patch, String> {
@@ -1058,14 +1282,7 @@ pub fn mend(host: &dyn Host, store: &dyn Store, p: &Project, tool: &str, rule: O
         if store.load_settings()?.off.contains(tool.about().id) {
             return Err(format!("{} is off in Settings", tool.about().name));
         }
-        let done = apply_unseen(host, store, p, What::Overrides(tool, rule), cancel, tell)?;
-        if done.still.is_empty() {
-            return Ok(done);
-        }
-        tell(Said::Step("Putting everything back"));
-        let why = format!("{} would be vulnerable again without {}", done.still.join(", "), if done.changes.len() == 1 { "this override" } else { "these overrides" });
-        undo_unseen(host, store, p).map_err(|e| format!("{why}\nPutting it back failed too: {e}"))?;
-        Err(format!("{why}\nEverything was put back."))
+        unless_worse(host, store, p, apply_unseen(host, store, p, What::Overrides(tool, rule), cancel, tell)?, tell)
     }();
     let Ok(done) = &r else { return told(store, Area::Security, Some(&p.id), "", "Did not fix the overrides", r) };
     note(store, Area::Security, Some(&p.id), if done.good() { How::Done } else { How::Warn }, &format!("Fixed the overrides of {}", names(&done.changes.iter().map(|c| c.package.as_str()).collect::<Vec<_>>())), &[details(done), done.notes.clone()].concat().join("\n"));
@@ -1429,8 +1646,15 @@ fn undo_unseen(host: &dyn Host, store: &dyn Store, p: &Project) -> Result<Option
     if cut {
         distrust(host, p, manager);
     }
-    let left = restore(host, store, p, manager, &past[0])?;
-    past[0].stage = Stage::Undone;
+    let left = match restore(host, store, p, manager, &past[0]) {
+        Ok(left) => left,
+        Err(e) => {
+            past[0].stuck = Some(e.clone());
+            store.save_patches(&p.id, &past)?;
+            return Err(e);
+        }
+    };
+    (past[0].stage, past[0].stuck) = (Stage::Undone, None);
     store.save_patches(&p.id, &past)?;
     record::add(host, store, p, "undone", json!({ "summary": message(&past[0]).0 }));
     let _ = packages::scan_quietly(host, store, p, &Cancel::default());
@@ -1673,7 +1897,7 @@ fn npm_update(host: &dyn Host, p: &Project, names: Vec<String>, gate: Option<&dy
     let mut argv: Vec<String> = ["npm", "update", "--no-audit", "--no-fund"].into_iter().chain(["--ignore-scripts"]).map(String::from).chain(names).collect();
     let (out, legacy) = lenient(host, &whole_tree(p), &mut argv, gate, cancel)?;
     if !out.ok() {
-        return Err(why(&out));
+        return Err(gate.and_then(|g| g.stopped(&tail(&out), &p.rules)).unwrap_or_else(|| refused::explain(host, p, why(&out))));
     }
     if legacy {
         say_lenient(notes);
@@ -1716,7 +1940,7 @@ fn install(host: &dyn Host, p: &Project, manager: &str, frozen: bool, cancel: &C
     }
     // pnpm has been seen to fail and still report success.
     if !out.ok() || (manager == "pnpm" && tail(&out).contains("ERR_PNPM_")) {
-        return Err(gate.and_then(|g| g.stopped(&tail(&out), &p.rules)).unwrap_or_else(|| why(&out)));
+        return Err(gate.and_then(|g| g.stopped(&tail(&out), &p.rules)).unwrap_or_else(|| refused::explain(host, p, why(&out))));
     }
     if let Some(g) = gate {
         // The install may have changed the lockfile.
@@ -2343,6 +2567,7 @@ esac
         let app = r.tmp.0.join("app").display().to_string();
         std::fs::write(bin.join("next"), format!("#!/bin/sh\n[ \"$1\" = dev ] || exit 0\necho changed >> next-env.d.ts\nexec python3 -m http.server {}\n", r.p.port)).unwrap();
         std::fs::write(bin.join("node"), format!(r#"#!/bin/sh
+case "$*" in *uanops-says*) exit;; esac # about the registry, not the pages
 echo asked >> {app}/../asked
 new='"/b is down"'
 grep -q '"version":"1' {app}/node_modules/thing/package.json && new=
@@ -2429,6 +2654,29 @@ esac
         assert_eq!(r.sh("git status --porcelain"), "?? other.txt\n");
         crate::settings::change(&r.store, &crate::settings::Change::Tool("cve-lite".into(), false)).unwrap();
         assert!(fix().unwrap_err().contains("off in Settings"));
+        assert_eq!(r.sh("git status --porcelain"), "?? other.txt\n");
+    }
+
+    #[test]
+    fn chosen_overrides_are_taken_out_like_an_update() {
+        let r = rig();
+        r.sh("sed -i 's/^    \"dependencies\"/    \"overrides\": { \"old\": \">=2\", \"fine\": \"3.0.0\" },\\\n&/' package.json; ../bin/npm install; git commit -qam Two");
+        let drop = |keys: &[&str]| drop_overrides(&r.host, &r.store, &r.p, &keys.iter().map(|k| k.to_string()).collect::<Vec<_>>(), &Cancel::default(), &|_| {});
+        assert!(drop(&[]).is_err());
+        let e = drop(&["gone"]).unwrap_err();
+        assert!(e.contains("gone is not there any more") && e.contains("Nothing was changed"), "{e}");
+        let done = drop(&["fine"]).unwrap();
+        assert!(done.good() && done.checks.len() == 2, "{done:?}");
+        let pkg: Value = serde_json::from_str(&r.sh("cat package.json")).unwrap();
+        assert_eq!(pkg["overrides"], serde_json::json!({ "old": ">=2" }));
+        assert!(message(&done).1.contains("- fine: override removed"));
+        undo(&r.host, &r.store, &r.p).unwrap();
+        assert_eq!(r.sh("git status --porcelain"), "?? other.txt\n");
+        // It was still needed after all.
+        std::fs::write(r.tmp.0.join("bad.json"), r#"{"vulnerabilities":{"old":{"name":"old","severity":"high","isDirect":false,"via":[{"title":"Bad","severity":"high","range":"<2"}],"range":"<2","nodes":[],"fixAvailable":false}}}"#).unwrap();
+        r.sh(r#"sed -i 's/^"audit --json") /&grep -q overrides package.json || { cat ..\/bad.json; exit 1; }; /' ../bin/npm"#);
+        let e = drop(&["old", "fine"]).unwrap_err();
+        assert!(e.contains("old would be vulnerable again without these overrides") && e.contains("put back"), "{e}");
         assert_eq!(r.sh("git status --porcelain"), "?? other.txt\n");
     }
 
@@ -2854,7 +3102,8 @@ echo '{"diagnostics":[{"severity":"'$l'","category":"lint/style/noIt","message":
         assert!(!check("> eslint --nope\nerror: unknown option '--nope'", false));
 
         let late = |v: &str, needs: &str, hours: u64| Patch { skipped: vec![Skipped { package: "thing".into(), needs: needs.into(), version: v.into(), until_ms: now_ms() + hours * 3_600_000, took: None }], ..stored(&r.store, "app").unwrap()[0].clone() };
-        let is = |past: &[Patch], p: &Project, manager: &str| too_new(past, p, manager, &u("3.0.0")).is_some();
+        let scan = |manager: &str| packages::Scan { manager: manager.into(), ..Default::default() };
+        let is = |past: &[Patch], p: &Project, manager: &str| too_new(past, &scan(manager), p, &u("3.0.0")).is_some();
         let mut gated = r.p.clone();
         gated.gates.insert("safe-chain".into());
         assert!(is(&[late("2.0.0", "thing", 0), late("3.0.0", "thing", 5)], &gated, "npm"));
@@ -2863,6 +3112,13 @@ echo '{"diagnostics":[{"severity":"'$l'","category":"lint/style/noIt","message":
         assert!(!is(&[late("3.0.0", "thing", 0)], &gated, "npm"), "old enough by now");
         assert!(!is(&[late("3.0.0", "thing", 5)], &r.p, "npm"), "nothing refuses it any more");
         assert!(is(&[late("3.0.0", "thing", 5)], &r.p, "yarn"));
+        // What the scan found counts before what was tried once.
+        let mut seen = scan("npm");
+        seen.late = late("3.0.0", "thing", 5).skipped;
+        assert!(too_new(&[], &seen, &gated, &u("3.0.0")).is_some() && too_new(&[], &seen, &r.p, &u("3.0.0")).is_none());
+        seen.late[0].took = Some("2.9.0".into());
+        assert!(too_new(&[late("3.0.0", "thing", 5)], &seen, &gated, &u("3.0.0")).is_none(), "it can be made");
+        assert!(meanwhile(&seen, &gated, &u("3.0.0")).is_some() && meanwhile(&seen, &r.p, &u("3.0.0")).is_none());
     }
 
     #[test]
@@ -3182,7 +3438,7 @@ esac
         // npm's own record says that all is well.
         let path = r.p.path.clone();
         assert_eq!(stale(&r.host, &path, "npm").unwrap().len(), 1, "it is not taken for installed");
-        let nothing = Patch { at_ms: 0, stage: Stage::Interrupted, changes: vec![], checks: vec![], still: vec![], unsure: false, skipped: vec![], notes: vec![], fingerprint: String::new(), pull_request: None, linted: None, built: None };
+        let nothing = Patch { at_ms: 0, stage: Stage::Interrupted, changes: vec![], checks: vec![], still: vec![], unsure: false, skipped: vec![], notes: vec![], fingerprint: String::new(), pull_request: None, linted: None, built: None, stuck: None };
         restore(&r.host, &r.store, &r.p, "npm", &nothing).unwrap();
         assert_eq!(r.sh("cat node_modules/thing/big; ls -A node_modules"), "whole\n.package-lock.json\nthing\n");
         assert_eq!(stale(&r.host, &path, "npm").unwrap(), []);
@@ -3237,6 +3493,106 @@ esac
         let done = r.to("1.2.0").unwrap();
         assert!(done.notes.iter().any(|n| n.contains("npm approve-scripts thing")), "{:?}", done.notes);
         assert!(!r.sh("cat ../calls").contains("rebuild"));
+    }
+
+    /// Like pnpm when a registry refuses: it stops before it changes anything, or after it linked something when `half` is there.
+    const REFUSED: &str = r#"#!/bin/sh
+[ "$1" = install ] || { echo '{}'; exit; }
+echo "$@" >> ../calls
+if [ -e ../refuse ]; then
+  [ -e ../half ] && ln -sfn .pnpm/thing@1.2.0/node_modules/thing node_modules/thing
+  echo ' ERR_PNPM_FETCH_401  GET https://npm.pkg.example.com/download/@a/db: Unauthorized - 401'; exit 1
+fi
+mkdir -p node_modules/.pnpm/thing@1.0.0/node_modules/thing
+ln -sfn .pnpm/thing@1.0.0/node_modules/thing node_modules/thing
+echo '{ "nodeLinker": "isolated" }' > node_modules/.modules.yaml
+cp pnpm-lock.yaml node_modules/.pnpm/lock.yaml
+"#;
+
+    #[test]
+    fn a_refused_login_is_named_and_leaves_nothing_stuck() {
+        let mut r = rig();
+        std::fs::write(r.tmp.0.join("bin/pnpm"), REFUSED).unwrap();
+        r.p.env.remove("UANOPS_TEST_TOKEN");
+        r.sh(r#"chmod +x ../bin/pnpm; git rm -qf package-lock.json; rm -rf node_modules
+            printf "lockfileVersion: '9.0'\n\npackages:\n\n  thing@1.0.0:\n    resolution: {integrity: sha512-x}\n" > pnpm-lock.yaml
+            printf '; ${NOT_THIS}\n//other.example.com/:_authToken=${AND_THIS}\n//npm.pkg.example.com/:_authToken=${UANOPS_TEST_TOKEN}\n' > .npmrc
+            ../bin/pnpm install; git add -A . ':!other.txt'; git commit -qm Two; touch ../refuse; rm ../calls"#);
+        let link = || r.sh("readlink node_modules/thing; git status --porcelain");
+        let was = link();
+
+        let e = r.to("1.2.0").unwrap_err();
+        assert!(e.contains("npm.pkg.example.com refused the login: AND_THIS and UANOPS_TEST_TOKEN, which") && !e.contains("NOT_THIS") && e.contains("401"), "{e}");
+        assert!(e.ends_with("Nothing was changed."), "{e}");
+        assert_eq!((r.sh("wc -l < ../calls").trim(), link()), ("1", was.clone()), "putting it back asks the registry for nothing");
+        assert!(history(&r.host, &r.store, &r.p).unwrap().is_empty());
+
+        // It had begun, so what is there cannot be trusted, and that needs the registry.
+        r.sh("touch ../half");
+        let e = r.to("1.2.0").unwrap_err();
+        assert!(e.contains("Putting it back failed too: npm.pkg.example.com refused the login"), "{e}");
+        let past = history(&r.host, &r.store, &r.p).unwrap();
+        assert_eq!(past[0].stage, Stage::Interrupted);
+        assert!(past[0].stuck.as_ref().unwrap().contains("UANOPS_TEST_TOKEN") && past[0].doubt().unwrap().contains("could not be put back"));
+        assert!(undo(&r.host, &r.store, &r.p).unwrap_err().contains("UANOPS_TEST_TOKEN"));
+        // With the login it goes back.
+        r.sh("rm ../refuse");
+        undo(&r.host, &r.store, &r.p).unwrap();
+        let past = history(&r.host, &r.store, &r.p).unwrap();
+        assert_eq!((past[0].stage, past[0].stuck.clone(), link()), (Stage::Undone, None, was));
+
+        // Only a variable that is missing counts, and one that is set can be refused all the same.
+        r.sh("sed -i /AND_THIS/d .npmrc; git commit -qam Three");
+        r.p.env.insert("UANOPS_TEST_TOKEN".into(), "old".into());
+        r.sh("touch ../refuse; rm ../half");
+        let e = r.to("1.2.0").unwrap_err();
+        assert!(e.contains("may have run out") && !e.contains("old"), "{e}");
+    }
+
+    #[test]
+    fn a_login_that_is_needed_and_missing_stops_an_update_before_it_begins() {
+        use std::io::{Read, Write};
+        let mut r = rig();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (seen, status) = (asked.clone(), std::sync::Arc::new(std::sync::Mutex::new("401 Unauthorized")));
+        let says = status.clone();
+        std::thread::spawn(move || for c in server.incoming().flatten() {
+            let (mut c, mut buf) = (c, [0; 4096]);
+            let n = c.read(&mut buf).unwrap_or(0);
+            seen.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ = write!(c, "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", says.lock().unwrap());
+        });
+        std::fs::write(r.tmp.0.join("app/.npmrc"), format!("//registry.npmjs.org/:_authToken=${{UANOPS_TEST_OTHER}}\n@reef:registry=http://{at}/\n//{at}/:_authToken=${{UANOPS_TEST_TOKEN}}\n")).unwrap();
+        r.sh("git add .npmrc; git commit -qm Login; touch ../calls; cp ../calls ../before");
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>().into_iter();
+
+        // Nothing here comes from there, so it is not even asked.
+        refused::before(&r.host, &r.p, names(&["thing", "@other/x"])).unwrap();
+        assert!(asked.lock().unwrap().is_empty());
+
+        let e = refused::before(&r.host, &r.p, names(&["thing", "@reef/db"])).unwrap_err();
+        assert!(e.starts_with(&format!("{at} wants a login: UANOPS_TEST_TOKEN, which .npmrc asks for, is not set")) && !e.contains("OTHER"), "{e}");
+        assert!(asked.lock().unwrap()[0].starts_with("GET /@reef%2fdb ") && !asked.lock().unwrap()[0].to_lowercase().contains("authorization"));
+        // The update itself, with that package in the lockfile.
+        r.sh(r#"echo '{"packages":{"node_modules/@reef/db":{"version":"1.0.0"},"node_modules/thing":{"version":"1.0.0"}}}' > package-lock.json; git commit -qam Lock"#);
+        assert!(r.to("1.2.0").unwrap_err().contains("UANOPS_TEST_TOKEN"));
+        assert_eq!(r.sh("cmp ../calls ../before; git status --porcelain"), "?? other.txt\n", "no install ran");
+        assert!(history(&r.host, &r.store, &r.p).unwrap().is_empty());
+
+        // A Node.js that prints something of its own does not change the answer, nor is that taken for one.
+        r.sh(r#"printf '#!/bin/sh\necho a wrapper says hello\nexec %s "$@"\n' "$(command -v node)" > ../bin/node; chmod +x ../bin/node"#);
+        refused::before(&r.host, &r.p, names(&["thing"])).unwrap();
+        assert!(refused::before(&r.host, &r.p, names(&["@reef/db"])).unwrap_err().starts_with(&format!("{at} wants a login: UANOPS_TEST_TOKEN,")));
+        r.sh("rm ../bin/node");
+
+        // Whoever may read it without a login needs none, and one that is set is for the registry to judge.
+        *status.lock().unwrap() = "200 OK";
+        refused::before(&r.host, &r.p, names(&["@reef/db"])).unwrap();
+        *status.lock().unwrap() = "401 Unauthorized";
+        r.p.env.insert("UANOPS_TEST_TOKEN".into(), "x".into());
+        refused::before(&r.host, &r.p, names(&["@reef/db"])).unwrap();
     }
 
     #[test]
@@ -3392,7 +3748,17 @@ esac
         r.sh("git commit -qam Two; rm ../calls");
         let other = |fix: Option<Fix>| Update { package: "other".into(), from: Some("1.2.4".into()), to: Some("1.3.0".into()), fix, ..thing("1.3.0") };
         let all = |u: &[Update]| apply(&host, &r.store, &r.p, u, &Cancel::default(), &|_| {});
+        // A scan says so before anyone tries, also what can be made with an older version.
+        let was = calls();
+        let mut seen = waits(&host, &r.p, "npm", &[thing("1.2.1"), other(None), Update { from: Some("1.2.1".into()), ..thing("1.3.0") }], &Cancel::default());
+        seen.sort_by(|a, b| a.package.cmp(&b.package));
+        assert_eq!(seen.iter().map(|s| (s.package.as_str(), s.version.as_str(), s.hours(), s.took.is_some())).collect::<Vec<_>>(), [("other", "1.3.0", 5, false), ("thing", "1.3.0", 5, true)]);
+        assert!(waits(&host, &Project { gates: Default::default(), ..r.p.clone() }, "npm", &[other(None)], &Cancel::default()).is_empty());
+        assert_eq!(calls().matches("npm install").count(), was.matches("npm install").count(), "looking installs nothing");
+
+        r.store.save_scan("app", &packages::Scan { path: r.p.path.clone(), manager: "npm".into(), ..Default::default() }).unwrap();
         let e = all(&[other(None)]).unwrap_err();
+        assert_eq!(r.store.load_scan("app").unwrap().late.iter().map(|k| k.package.as_str()).collect::<Vec<_>>(), ["other"], "the list knows it now");
         assert!(e.contains("other: 1.3.0 is too new. Try again in 5 hours."), "{e}");
         assert!(!calls().contains("npm install"), "{}", calls());
         let done = all(&[thing("1.2.1"), other(None), Update { package: "deep".into(), ..other(Some(Fix::Parent { name: "other".into(), to: "1.3.0".into() })) }]).unwrap();
@@ -3418,6 +3784,25 @@ esac
         let asked: Vec<String> = calls().lines().filter_map(|l| l.strip_prefix("asks")).map(|l| l.trim().to_string()).collect();
         assert_eq!((asked.first().unwrap().as_str(), asked.last().unwrap().as_str()), (r#""thing": "1.2.2""#, r#""thing": "~1.2.2""#), "the exact version first, then the range");
         assert_eq!(done.skipped[0].told(), "thing went to 1.2.2: 1.3.0 is too new. Try again in 5 hours.");
+
+        // Overrides that were changed: npm only has to do something about what no longer fits, and never takes what is too new.
+        r.sh(r#"mkdir -p ../kept; cp package-lock.json ../kept; echo '{"packages":{"node_modules/thing":{"version":"1.2.2"},"node_modules/x/node_modules/thing":{"version":"1.2.0"},"node_modules/other":{"version":"1.2.0"}}}' > package-lock.json"#);
+        let gate = tools::gate(&host, &r.p).unwrap();
+        let next = |gate, thing: &str, other: &str| {
+            let f = follow(&host, &r.p, "npm", gate, &serde_json::json!({ "overrides": { "thing": thing, "other": other } }), &["thing".into(), "other".into()], &Cancel::default());
+            (f.names.join(" "), f.pins.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(" "), f.late.iter().map(Skipped::told).collect::<Vec<_>>().join(" "))
+        };
+        let of = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(next(gate, ">=1.2.0 <2", "1.2.0"), of("", "", ""), "all fit");
+        assert_eq!(next(None, ">=1.2.2 <2", "1.2.0"), of("thing", "", ""), "a single copy that does not fit is enough");
+        assert_eq!(next(gate, ">=1.2.2 <2", "1.2.0"), of("thing", "thing 1.2.2", "thing went to 1.2.2: 1.3.0 is too new. Try again in 5 hours."));
+        assert_eq!(next(gate, ">=1.2.4", ">=1.2.2 <1.2.4"), of("other", "other 1.2.2", "thing was left out: 1.3.0 is too new. Try again in 5 hours."), "one that has to wait stops no other");
+        assert_eq!(next(gate, "latest", "1.2.0"), of("thing", "", ""), "what cannot be read is left to npm");
+        r.sh(r#"printf '#!/bin/sh\necho "{\"thing\":[{\"vulnerable_versions\":\"<1.2.4\"}]}"\n' > ../bin/curl"#);
+        assert_eq!(next(gate, ">=1.2.2", "1.2.0"), of("", "", "thing was left out: 1.3.0 is too new. Try again in 5 hours."), "an older one that is vulnerable is no choice");
+        r.sh(r"printf '#!/bin/sh\necho {}\n' > ../bin/curl; cp ../kept/package-lock.json .");
+        let both = serde_json::json!({ "dependencies": { "a": "^1" }, "overrides": { "a": ">=1", "b": ">=2", "c": { "a": "3" } } });
+        assert_eq!(pinned(&both, "npm", &[("a".to_string(), "1.5.0".to_string()), ("b".into(), "2.1.0".into())].into()).unwrap(), serde_json::json!({ "dependencies": { "a": "1.5.0" }, "overrides": { "a": "1.5.0", "b": "2.1.0", "c": { "a": "3" } } }));
 
         // The lockfile already names it, as after a pull.
         r.sh(r#"git commit -qam Four; echo '{"packages":{"node_modules/evil":{"version":"6.6.6"}}}' > package-lock.json; rm ../calls"#);
