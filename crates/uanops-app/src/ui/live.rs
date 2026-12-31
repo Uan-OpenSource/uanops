@@ -259,7 +259,7 @@ pub(super) fn title(s: &State, x: &App, width: Option<f32>, p: &Pal) -> El {
         None if x.checking => ("Checking".into(), p.muted),
         None => (format!("Stopped, uses port {}", x.port), p.muted),
     };
-    let wide = |e: El| match width { Some(w) => e.w(w), None => e.w_full() }.wrap();
+    let wide = |e: El| match width { Some(w) => e.w(w), None => e.w_full() }.wrap_anywhere();
     col().gap(3.0).child(wide(t(x.name.clone(), inter(19.0, 600.0), p.text))).child(wide(body(note, color)))
 }
 

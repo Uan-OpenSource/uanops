@@ -208,7 +208,7 @@ impl LocalHost {
         Ok(self.state(&record, &os::all()))
     }
 
-    /// TERM, wait, KILL what is left. Done only when no process of the server remains.
+    /// TERM, wait, KILL what is left. Done only when no process of the server remains and its port is closed.
     pub(super) fn stop_service(&self, id: &str, grace: Duration) -> Result<Stopped, String> {
         let _lock = self.service_lock(id)?;
         let mut r = self.record(id)?.ok_or("UanOps did not start this server, so it will not stop it")?;
@@ -240,12 +240,18 @@ impl LocalHost {
             }
         };
         os::ask(&r);
-        if gone(grace) {
-            return Ok(Stopped { forced: false });
+        let asked = gone(grace);
+        if !asked {
+            os::force(&r);
         }
-        os::force(&r);
-        if gone(Duration::from_secs(2)) {
-            return Ok(Stopped { forced: true });
+        if asked || gone(Duration::from_secs(2)) {
+            // Windows can close it a moment after the last process is gone. Whoever looks in between would take it for the
+            // port of something else. If it really is, that is no reason to say that the server did not stop.
+            let end = Instant::now() + Duration::from_secs(3);
+            while self.port_open(r.port)? && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            return Ok(Stopped { forced: !asked });
         }
         Err(format!("some of its processes would not end (session {})", r.pid))
     }
@@ -395,6 +401,24 @@ mod tests {
         let st = host.start(&service(&tmp, "trap '' TERM; while :; do sleep 0.05; done")).unwrap();
         assert!(host.stop("app", Duration::from_millis(200)).unwrap().forced);
         assert_eq!(session(st.pid), 0);
+    }
+
+    #[test]
+    fn stopping_waits_until_the_port_is_closed() {
+        let tmp = TempDir::new();
+        let host = LocalHost::at(&tmp.0);
+        let s = service(&tmp, "sleep 60");
+        host.start(&s).unwrap();
+        // In place of a system that closes it later than the process ends.
+        let late = std::net::TcpListener::bind(("127.0.0.1", s.port)).unwrap();
+        let closing = std::thread::spawn(move || { std::thread::sleep(SECOND); drop(late) });
+        host.stop("app", SECOND).unwrap();
+        assert!(!host.port_open(s.port).unwrap(), "it was still open");
+        closing.join().unwrap();
+        // Something else that keeps it does not make this fail.
+        host.start(&s).unwrap();
+        let _other = std::net::TcpListener::bind(("127.0.0.1", s.port)).unwrap();
+        assert!(!host.stop("app", SECOND).unwrap().forced);
     }
 
     #[test]

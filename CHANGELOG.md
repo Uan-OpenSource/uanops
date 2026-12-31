@@ -2,6 +2,21 @@
 
 The last number goes up by one with every build that someone gets: 0.1.17, 0.1.18 and so on. `Cargo.toml` holds the version, and `tools/next-version.sh` counts on. What is not in a build yet stands under `## Next`.
 
+## 0.1.44 - 2026-12-31
+
+### Fixed
+- On Windows, uninstalling or updating could stop because "UanOps is open" although it was closed, when a virus scan was reading it at that moment. Without questions, as from the command line, everything stayed installed. The installer and uninstaller now try for 5 seconds.
+
+## 0.1.43 - 2026-12-31
+
+### Fixed
+- On Windows, backing up or archiving a project in a Windows folder as `.zip` always failed with "This is not a backup of UanOps, or it is damaged". Nothing was lost by it: no file was made and nothing deleted. `.tar.gz` and projects in WSL were not affected.
+- On Windows, closing UanOps could leave a paused `git` or `npm` behind for good, if one was just being started. It did nothing but take a little memory. UanOps now finishes such a start before it closes. Those from before are gone after you sign out or restart.
+- After **Stop** on Windows, UanOps could say for up to half a minute that the port "is in use, but UanOps did not start it", although nothing used it any more. It now waits until the port is closed.
+- On a slow or busy computer, starting a project without its packages could be reported as a server that ended by itself. UanOps now has 30 seconds instead of 10 to notice it, and offers to install them.
+- While an update was put back, its project could look finished some seconds too early. It now says **Working on it** until the packages are back. Nothing could be started in between.
+- A long path that cannot be broken at a space, as on Windows, no longer runs past the edge of the panel beside the list of projects.
+
 ## 0.1.42 - 2026-12-30
 
 ### Added

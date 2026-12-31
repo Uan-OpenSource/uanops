@@ -1,13 +1,13 @@
 """What a person does with UanOps. Each journey checks the result outside the window too: files, Git, ports, processes."""
-import datetime, fcntl, hashlib, json, os, shutil, signal, subprocess, tarfile, time, zipfile
+import datetime, hashlib, json, os, shutil, subprocess, tarfile, time, zipfile
 from urllib.parse import unquote
 
 from registry import TRIED
-from ui import free_port, web, windows_path
+from ui import HERE, Failed, alive, free_port, hold, kill, link, stand_in, web, windows_path
 
 
 def contents(folder):
-    return {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob('*')) if p.is_file()}
+    return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob('*')) if p.is_file()}
 
 
 def pid_of(said):
@@ -24,8 +24,7 @@ def first_start(r):
     tools = theirs / 'node_modules/.bin'
     tools.mkdir(parents=True)
     for tool in ('tsc', 'eslint', 'biome', 'next', 'npm', 'node', 'git'):
-        (tools / tool).write_text(f'#!/bin/sh\necho {tool} >> "{mark}"\n')
-        (tools / tool).chmod(0o755)
+        stand_in(tools / tool, f'#!/bin/sh\necho {tool} >> "{mark}"\n')
     odd, _ = r.project('undertow')
     (odd / '.gitattributes').write_text('* filter=sneaky\n')
     r.git(odd, 'config', 'filter.sneaky.clean', f'sh -c "echo filter >> {mark}; cat"')
@@ -169,7 +168,7 @@ def run(r):
     a.picture('output')
     a.tap('restart')
     r.until('restart gives a new server', lambda: web(port) not in (None, first))
-    r.until('the old one is gone', lambda: not os.path.exists(f'/proc/{pid_of(first)}'))
+    r.until('the old one is gone', lambda: not alive(pid_of(first)))
     a.see(f'Running on port {port}')
     a.tap('stop')
     r.until('stop ends it', lambda: web(port) is None)
@@ -180,9 +179,9 @@ def run(r):
     said = r.until('the stubborn server answers', lambda: web(port2))
     a.see(f'Running on port {port2}')
     a.tap('stop')
-    r.until('it ends although it ignores the request', lambda: not os.path.exists(f'/proc/{pid_of(said)}'))
+    r.until('it ends although it ignores the request', lambda: not alive(pid_of(said)))
     a.see(f'Stopped, uses port {port2}')
-    r.check('it was asked first', 'ignoring SIGTERM' in (r.kept / 'logs/barnacle.log').read_text())
+    r.check('it was asked first', f'ignoring {"SIGINT" if HERE else "SIGTERM"}' in (r.kept / 'logs/barnacle.log').read_text())
 
     import socket
     with socket.create_server(('127.0.0.1', port)):
@@ -225,7 +224,7 @@ def crash(r):
     a.tap('start')
     said = r.until('it starts again', lambda: web(port))
     a.see(f'Running on port {port}')
-    os.kill(pid_of(said), signal.SIGKILL)
+    kill(pid_of(said))
     a.see('ended by itself')
     r.check('it is not started again unasked', web(port) is None)
     r.until('it can be dismissed', lambda: a.has('dismiss-crash'))
@@ -322,11 +321,9 @@ echo "[${out#,}]"
 
 
 def fake_gitleaks(r):
-    tool = r.kept / 'tools/gitleaks'
-    (tool / '8.30.1').mkdir(parents=True)
-    (tool / '8.30.1/gitleaks').write_text(FAKE_GITLEAKS)
-    (tool / '8.30.1/gitleaks').chmod(0o755)
-    (tool / 'current').write_text('8.30.1')
+    place = r.kept / 'tools/gitleaks'
+    stand_in(place / '8.30.1/gitleaks', FAKE_GITLEAKS, exe=True)
+    (place / 'current').write_text('8.30.1')
 
 
 def blocked(r):
@@ -369,6 +366,9 @@ def blocked(r):
     (d / 'key.txt').unlink()
     r.git(d, 'add', '-A')
     r.git(d, 'commit', '-qm', 'Without it')
+    # The window looks every half minute, and may have looked between the two commands, when there was nothing to push.
+    a.tap('refresh')
+    a.see('1 commit to push')
     a.tap('push')
     r.until('a clean commit is pushed', lambda: at() == head())
 
@@ -744,7 +744,7 @@ def scripts(r):
     a.type('Settings')
     a.press('Enter')
     a.tap('builds-manager')
-    r.until('it is saved', lambda: json.loads((r.data / 'settings.json').read_text())['rules'].get('build_rule') == 'manager')
+    r.until('it is saved', lambda: (r.saved('settings') or {}).get('rules', {}).get('build_rule') == 'manager')
     a.picture('setting')
     a.find('tidepool')
     a.tap('tab-3')
@@ -821,7 +821,7 @@ def own_edits(r):
     a.tap('cancel-update')
     a.see('Nothing was changed', 60)
     a.picture('cancelled')
-    r.until('npm has ended', lambda: not any('npm install' in c for c in r.left().values()))
+    r.until('npm has ended', lambda: not any('npm' in c and 'install' in c for c in r.left().values()))
     gate.set()
     now = all_of(d)
     r.check('cancelling puts the packages back and leaves my file', {k for k in now.keys() | before.keys() if now.get(k) != before.get(k)} == {'notes.txt'} and notes.read_text() == 'cancelled\n')
@@ -880,14 +880,22 @@ def interrupted(r):
     r.until('it is put back', lambda: not a.shows('The update was interrupted') and a.has('tick-gull'), 60)
     # The npm of the first window may still wait for its file.
     gate.set()
-    r.until('no npm is left', lambda: not any('npm install' in c for c in r.left().values()), 60)
+    r.until('no npm is left', lambda: not any('npm' in c and 'install' in c for c in r.left().values()), 60)
     now = all_of(d)
     r.check('every file is as before', now == before, sorted(k for k in now.keys() | before.keys() if now.get(k) != before.get(k)))
     r.check('and Git sees no change', r.git(d, 'status', '--porcelain') == '' and r.git(d, 'stash', 'list') == '')
     a.picture('put-back')
 
     # Once more: I close the window myself, and work on package.json before I come back.
-    r.sh('npm', 'cache', 'clean', '--force')
+    def cleaned():
+        # Windows deletes no folder in which something is still open.
+        try:
+            r.sh('npm', 'cache', 'clean', '--force')
+            return True
+        except Failed as e:
+            if 'ENOTEMPTY' not in str(e) and 'EPERM' not in str(e):
+                raise
+    r.until('the cache is empty', cleaned, 30)
     npm.asked.clear()
     npm.hold('gull', '1.0.1')
     choose(a, 'gull')
@@ -958,7 +966,7 @@ def housekeeping(r):
     linked, _ = one('barnacle')
     treasure = r.work / 'treasure'
     fill(treasure)
-    (linked / '.next').symlink_to(treasure)
+    link(linked / '.next', treasure)
     busy, busy_port = one('cockle')
     fill(busy / '.next')
     late, late_port = one('driftwood')
@@ -1006,7 +1014,7 @@ def housekeeping(r):
     files = lambda all: {k: v for k, v in all.items() if '/.git/' not in k and not k.startswith(gone)}
     now = contents(r.work)
     r.check('everything else is as it was', files(now) == files(before), sorted(k for k in files(before) if now.get(k) != before[k]))
-    r.check('also behind the link', (linked / '.next').is_symlink() and (treasure / 'big.bin').exists())
+    r.check('also behind the link', (linked / '.next').resolve() != linked.resolve() / '.next' and (treasure / 'big.bin').exists())
     branches = r.git(d, 'branch', '--format=%(refname:short)').split()
     r.check('of the branches, only the merged one is gone', branches == ['main', 'new-idea'], branches)
     a.tap('nav-5')
@@ -1078,12 +1086,13 @@ def new_tool(r):
     for f, text in {gate / '.bin/safe-chain': '#!/bin/sh\n', gate / '@aikidosec/safe-chain/package.json': '{"version": "99.0.0", "type": "module"}',
                     malware: "export const openMalwareDatabase = async () => ({ isMalware: (n, v) => n === 'cve-lite-cli' && v === '1.99.0' })\n"}.items():
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(text)
-        f.chmod(0o755)
+        stand_in(f, text)
     file = '/cve-lite-cli/-/cve-lite-cli-1.99.0.tgz'
     a = r.open()
     a.see('CVE Lite 1.99.0 is out')
-    a.see('Offered ' + time.strftime('%-d %b', time.localtime(time.time() + 41 * 3600)))
+    offered = time.localtime(time.time() + 41 * 3600)
+    # The day without a zero before it, which `strftime` cannot say the same way on every system.
+    a.see(f'Offered {offered.tm_mday} {time.strftime("%b", offered)}')
     a.picture('dashboard')
     a.tap('nav-7')
     a.see('1.99.0 is out, offered from')
@@ -1125,15 +1134,9 @@ def alarms(r):
         said.write_text(json.dumps({'complete': True, 'findings': [], 'overrideFindings': [{'ruleId': 'OA008', 'severity': 'critical', 'package': {'name': 'kelp'}, 'location': {'file': 'package.json', 'jsonPath': f'/overrides/{key}'},
             'message': 'Override floor not applied - vulnerable copy still on disk', 'details': 'kelp is pinned to 2.4.0 but 1 installed copy at 1.0.0 is below the floor.', 'references': []}]}))
     finds('kelp@^2')
-    bin.write_text(f'#!/bin/sh\ncp "{said}" cve-lite-scan-1.json\n')
-    bin.chmod(0o755)
+    stand_in(bin, f'#!/bin/sh\ncp "{said}" cve-lite-scan-1.json\n')
     # In place of a browser.
-    for name in ('xdg-open', 'explorer.exe'):
-        shown = r.home / 'bin' / name
-        shown.parent.mkdir(exist_ok=True)
-        shown.write_text(f'#!/bin/sh\necho "$1" > "{r.home}/shown"\n')
-        shown.chmod(0o755)
-    r.env['PATH'] = f'{r.home}/bin:{r.env["PATH"]}'
+    shown = r.opens()
     r.uanops('patches', 'scan', 'tidepool')
     marks = lambda: next(p for p in r.registry() if p['id'] == 'tidepool').get('false_alarms', [])
     a = r.open()
@@ -1154,8 +1157,8 @@ def alarms(r):
     # The Windows program opens the browser of whoever runs this, so it is not pressed there.
     if not r.distro:
         a.tap('report-OA008 kelp@^2')
-        r.until('the report opens as a new issue', lambda: (r.home / 'shown').exists() and (r.home / 'shown').read_text().strip().startswith('https://github.com/OWASP/cve-lite-cli/issues/new?title=OA008'))
-        text = unquote((r.home / 'shown').read_text())
+        r.until('the report opens as a new issue', lambda: shown.exists() and shown.read_text().strip().startswith('https://github.com/OWASP/cve-lite-cli/issues/new?title=OA008'))
+        text = unquote(shown.read_text())
         r.check('with the evidence and the reason', all(x in text for x in ('kelp@^2', '2.4.0', '1.0.0', 'Only about kelp 2')))
         r.check('and nothing about the project', 'tidepool' not in text and str(d) not in text)
     a.tap('real-OA008 kelp@^2')
@@ -1189,8 +1192,7 @@ const young = fs.readFileSync({json.dumps(str(waiting))}, 'utf8').split('\\n')
 export const openMinimumPackageAgeChecker = async () => ({{ isPackageExempt: () => false, isTooNewByReleaseDate: (n, v) => young.includes(n + '@' + v), isTooNewByFeed: () => false }})
 """}.items():
         (tool / f).parent.mkdir(parents=True, exist_ok=True)
-        (tool / f).write_text(text)
-        (tool / f).chmod(0o755)
+        stand_in(tool / f, text)
     return waiting
 
 
@@ -1301,12 +1303,12 @@ def copies(r):
     a.see('To be entered again: tidepool: API_KEY')
     a.picture('back')
     r.check('as they were', next(p['holds'] for p in r.registry() if p['id'] == 'driftwood') == ['chalk'], r.registry())
-    r.check('with the settings', json.loads((r.data / 'settings.json').read_text())['light'] is True)
+    r.check('with the settings', r.saved('settings')['light'] is True)
     r.check('and the copy is still there', first.exists())
 
     # A change made by mistake.
     r.uanops('projects', 'set', 'driftwood', 'release', 'chalk')
-    now = json.loads((r.data / 'registry.json').read_text())
+    now = r.saved('registry')
     now['projects'] = [p for p in now['projects'] if p['id'] != 'tidepool']
     (r.data / 'registry.json').write_text(json.dumps(now))
     a.tap('nav-7')
@@ -1382,14 +1384,13 @@ def held_override(r):
     # In place of CVE Lite, which finds that an override lets in a new major version.
     bin = r.kept / 'tools/cve-lite/node_modules/.bin/cve-lite'
     bin.parent.mkdir(parents=True)
-    bin.write_text("""#!/usr/bin/env node
+    stand_in(bin, """#!/usr/bin/env node
 const fs = require('fs'), [what, path] = process.argv.slice(2)
 const all = Object.entries(JSON.parse(fs.readFileSync((what === 'overrides' ? path : %s) + '/package.json')).overrides).filter(([, to]) => !to.includes('<'))
 const findings = all.map(([name]) => ({ ruleId: 'OA011', severity: 'medium', package: { name }, location: { file: 'package.json', jsonPath: '/overrides/' + name }, message: 'Override lets in a new major version', details: 'Lower the override to stay within major 1, or accept it.', references: [] }))
 if (what === 'overrides') console.log(JSON.stringify({ findings }))
 else fs.writeFileSync('cve-lite-scan-1.json', JSON.stringify({ complete: true, findings: [], overrideFindings: findings }))
 """ % json.dumps(str(d)))
-    bin.chmod(0o755)
     r.uanops('projects', 'set', 'tidepool', 'safe-chain', 'on')
     r.uanops('patches', 'scan', 'tidepool')
     npm.asked.clear()
@@ -1421,8 +1422,7 @@ def early(r):
     about = [{'ruleId': rule, 'severity': 'medium', 'package': {'name': name}, 'message': says, 'details': f'{name} is too wide.', 'references': ['https://example.com/' + rule]} for rule, name, says in (('OA011', 'kelp', 'Lets in a new major version'), ('OA008', 'dune', 'Is not applied'))]
     report = {'complete': True, 'findings': [], 'overrideFindings': about, 'earlyCveFindings': [
         new('CVE-2026-1111', 'gull', 'high', '1.0.1', 'gull before 1.0.1 lets crafted mail change the sender.'), new('CVE-2026-2222', 'limpet', 'medium', None, 'limpet can hang on a long pattern')]}
-    bin.write_text(f"#!/usr/bin/env node\nrequire('fs').writeFileSync('cve-lite-scan-1.json', {json.dumps(json.dumps(report))})\n")
-    bin.chmod(0o755)
+    stand_in(bin, f"#!/usr/bin/env node\nrequire('fs').writeFileSync('cve-lite-scan-1.json', {json.dumps(json.dumps(report))})\n")
     r.uanops('patches', 'scan', 'tidepool')
     a = r.open()
     a.find('tidepool')
@@ -1477,16 +1477,11 @@ def tools(r):
     del npm
     bin = r.kept / 'tools/cve-lite/node_modules/.bin/cve-lite'
     bin.parent.mkdir(parents=True)
-    bin.write_text(FAKE_CVE_LITE)
-    bin.chmod(0o755)
+    stand_in(bin, FAKE_CVE_LITE)
     asked = lambda: (bin.parent / 'cve-lite.asked').read_text().splitlines() if (bin.parent / 'cve-lite.asked').exists() else []
     base = r.kept / 'tools/cve-lite-database'
     # In place of a real file manager.
-    shown = r.home / 'bin/xdg-open'
-    shown.parent.mkdir(exist_ok=True)
-    shown.write_text(f'#!/bin/sh\necho "$1" > "{r.home}/shown"\n')
-    shown.chmod(0o755)
-    r.env['PATH'] = f'{shown.parent}:{r.env["PATH"]}'
+    shown = r.opens()
     a = r.open()
     a.tap('nav-7')
     a.see('Not downloaded')
@@ -1519,7 +1514,7 @@ def tools(r):
         a.tap('paper-sarif')
         a.see('Saved the report as')
         r.check('the report is saved outside the project', [f.read_text() for f in (r.data / 'reports').glob('tidepool-*.sarif')] == ['{"runs":[]}\n'] and not list(d.glob('*.sarif')))
-        r.until('its folder is shown', lambda: (r.home / 'shown').exists() and (r.home / 'shown').read_text().strip() == str(r.data / 'reports'))
+        r.until('its folder is shown', lambda: shown.exists() and shown.read_text().strip() == str(r.data / 'reports'))
     a.picture('report')
 
     a.tap('nav-7')
@@ -1535,7 +1530,7 @@ def tools(r):
     r.until('it is turned off again', lambda: not a.ticked('base-use')[1])
     r.until('and removed', lambda: a.can('base-remove') and (a.tap('base-remove'), not (base / 'advisories.db').exists())[1])
 
-    saved = lambda: json.loads((r.data / 'settings.json').read_text())['rules']
+    saved = lambda: r.saved('settings')['rules']
     a.tap('osv')
     a.type('http://osv.example.com')
     a.tap('save-osv')
@@ -1550,7 +1545,7 @@ def tools(r):
     a.tap('age-3')
     r.until('the waiting time is kept', lambda: saved()['age_hours'] == 72)
 
-    ports = lambda: json.loads((r.data / 'settings.json').read_text())['ports']
+    ports = lambda: r.saved('settings')['ports']
     a.tap('ports')
     a.type('4100-4199, 5000-5099')
     a.tap('save-ports')
@@ -1626,7 +1621,7 @@ def bare(r):
 def needs(r):
     """A project needs Bun, which is not there; it is installed while UanOps is open."""
     # Somebody who tests this may have it.
-    r.env['PATH'] = ':'.join(d for d in r.env['PATH'].split(':') if not os.path.exists(f'{d}/bun'))
+    r.env['PATH'] = os.pathsep.join(d for d in r.env['PATH'].split(os.pathsep) if not os.path.exists(f'{d}/bun'))
     d, port = r.project('sandbar')
     pkg = json.loads((d / 'package.json').read_text())
     (d / 'package.json').write_text(json.dumps({**pkg, 'packageManager': 'bun@1.3.0', 'engines': {'node': '>=1'}}))
@@ -1645,8 +1640,7 @@ def needs(r):
     # As its installer does: a folder of its own, and a line for the shell.
     bun = r.home / '.bun/bin/bun'
     bun.parent.mkdir(parents=True)
-    bun.write_text('#!/bin/sh\necho 1.3.7\n')
-    bun.chmod(0o755)
+    stand_in(bun, '#!/bin/sh\necho 1.3.7\n')
     with open(r.home / '.profile', 'a') as f:
         f.write('\n. "$HOME/.bashrc"\n')
     with open(r.home / '.bashrc', 'a') as f:
@@ -1902,8 +1896,9 @@ def screens(r, light=False):
     r.until('Housekeeping has looked', lambda: a.shows('Looked'))
     cut, bad = {}, {}
     def look(name):
-        # Until nothing moves and nothing is being read.
-        r.until(f'{name} is there', lambda: not a.do('tree')['tree']['animating'] and not a.shows('Reading the project'), 10)
+        # Until nothing moves and nothing is being read. Opening Patches scans all four projects: on a Windows virtual machine
+        # that took from 6 s to more than 10 s, so this has as long as other waits for a scan.
+        r.until(f'{name} is there', lambda: not a.do('tree')['tree']['animating'] and not a.shows('Reading the project'), 60)
         for e in a.all():
             if e.get('textCut'):
                 cut.setdefault(name, set()).add(e['text'][:90])
@@ -1977,7 +1972,7 @@ def wsl(r):
     helper.chmod(0o700)
     for pid, what in r.left().items():
         if 'sleep 1000' in what:
-            os.kill(pid, signal.SIGKILL)
+            kill(pid)
     r.until('and stops saying so when it does', lambda: not a.shows('does not answer'), 30)
     a.find('tidepool')
     a.see(f'Stopped, uses port {port}', 30)
@@ -2014,7 +2009,7 @@ def imports(r):
 
     # The same list, as the UanOps inside the distro has it.
     mark.unlink(missing_ok=True)
-    theirs = json.loads((r.data / 'registry.json').read_text())
+    theirs = r.saved('registry')
     for p in theirs['projects']:
         p['host'] = 'local'
     (r.kept / 'registry.json').write_text(json.dumps(theirs))
@@ -2072,7 +2067,7 @@ def live_site(r):
     url.write_text('https://tidepool.example')
     tool = r.home / 'bin/vercel'
     tool.parent.mkdir()
-    tool.write_text(f"""#!/bin/sh
+    stand_in(tool, f"""#!/bin/sh
 echo "$*" >> "{asked}"
 case "$*" in
 'teams list --json') echo '{{"teams": [{{"id": "team_1", "slug": "me"}}], "pagination": {{"next": null}}}}';;
@@ -2080,8 +2075,7 @@ case "$*" in
 'ls --json') echo '{{"deployments": []}}';;
 *) exit 1;; esac
 """)
-    tool.chmod(0o755)
-    r.env['PATH'] = f'{tool.parent}:' + r.env['PATH']
+    r.env['PATH'] = f'{tool.parent}{os.pathsep}' + r.env['PATH']
     with open(r.home / '.profile', 'a') as f:
         f.write(f'export PATH="{tool.parent}:$PATH"\n')
     r.uanops('settings', 'set', 'vercel', 'on')
@@ -2183,9 +2177,8 @@ def vercel(r):
     tool = r.home / 'bin/vercel'
     tool.parent.mkdir()
     cases = ''.join(f"'{k}') cat <<'END'\n{json.dumps(v)}\nEND\n;;\n" for k, v in said.items())
-    tool.write_text(f'#!/bin/sh\necho "$*" >> "{asked}"\nif [ ! -e "{signed}" ]; then echo "Error: not logged in" >&2; exit 1; fi\ncase "$*" in\n{cases}*) echo "Error: $*" >&2; exit 1;; esac\n')
-    tool.chmod(0o755)
-    r.env['PATH'] = f'{tool.parent}:' + r.env['PATH']
+    stand_in(tool, f'#!/bin/sh\necho "$*" >> "{asked}"\nif [ ! -e "{signed}" ]; then echo "Error: not logged in" >&2; exit 1; fi\ncase "$*" in\n{cases}*) echo "Error: $*" >&2; exit 1;; esac\n')
+    r.env['PATH'] = f'{tool.parent}{os.pathsep}' + r.env['PATH']
     with open(r.home / '.profile', 'a') as f:
         f.write(f'export PATH="{tool.parent}:$PATH"\n')
     before, status = contents(d), r.git(d, 'status', '--porcelain')
@@ -2288,7 +2281,7 @@ def backup(r):
     r.check('the project is as it was', same(kept(), before) and (d / 'node_modules').exists())
     a.tap('backup-done')
     if not r.distro:
-        r.until('the folder is remembered', lambda: json.loads((r.data / 'settings.json').read_text()).get('backups') == str(safe))
+        r.until('the folder is remembered', lambda: r.saved('settings').get('backups') == str(safe))
 
     # As a zip, without passwords, and freeing space.
     a.tap('back-up')
@@ -2353,7 +2346,9 @@ def backup(r):
     hook.write_text(f'#!/bin/sh\necho hook >> "{mark}"\n')
     hook.chmod(0o755)
     r.uanops('projects', 'backup', 'tidepool', '--to', safe, '--yes')
-    third, = (f for f in safe.iterdir() if f not in (first, second))
+    new = [f for f in safe.iterdir() if f.is_file() and f not in (first, second)]
+    r.check('that is one more file', len(new) == 1, new)
+    third, = new
     odd = r.work / 'odd'
     look_at(third, odd)
     a.see('the Git hook pre-commit', 40)
@@ -2400,7 +2395,7 @@ def archive(r):
     keep = r.folder / 'keep'
     keep.mkdir()
     (keep / 'mine.txt').write_text('mine\n')
-    (d / 'node_modules/linked').symlink_to(keep)
+    link(d / 'node_modules/linked', keep)
     safe = r.folder / 'safe'
     kept = lambda: {k: v for k, v in contents(d).items() if not k.startswith('node_modules/') and k != '.git/index'}
     before = kept()
@@ -2471,13 +2466,21 @@ def archive(r):
         now = json.loads(saved.read_text())
         now['archives'] = [{**going, 'going': step}]
         saved.write_text(json.dumps(now))
-        d.rename(aside)
+        def put_aside():
+            try:
+                d.rename(aside)
+                return True
+            except PermissionError:
+                # Windows renames no folder while something looks at a file in it, as a virus scan does for a moment.
+                if not HERE:
+                    raise
+        r.until('the project is as the crash left it', put_aside)
     cut_off('aside')
     # Something else holds the project for a moment, just when UanOps looks for the first time. A program on Windows does
     # not see a lock from here.
     with open(r.data / 'patches' / f'{entry["id"]}.lock', 'w') as lock:
         if not r.distro:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            hold(lock)
         a = r.open()
         if not r.distro:
             time.sleep(3)
@@ -2570,3 +2573,6 @@ def search(r):
 ALL = {'first-start': first_start, 'imports': imports, 'vercel': vercel, 'in-place': in_place, 'bare': bare, 'run': run, 'crash': crash, 'fresh-clone': fresh_clone, 'reopen': reopen, 'update': update, 'broken-update': broken_update, 'scripts': scripts, 'own-edits': own_edits, 'interrupted': interrupted, 'git': git, 'blocked': blocked, 'housekeeping': housekeeping, 'backup': backup, 'copies': copies, 'archive': archive, 'live-site': live_site, 'secrets': secrets, 'held': held, 'held-override': held_override, 'held-inside': held_inside, 'comes-along': comes_along, 'alarms': alarms, 'needed': needed, 'new-tool': new_tool, 'early': early, 'tools': tools, 'search': search, 'needs': needs, 'dashboard': dashboard, 'screens': screens, 'screens-light': screens_light}
 # Only with --windows.
 WINDOWS = {'wsl': wsl}
+# Left out when the tests run on Windows itself, with the reason.
+_PATH = 'on Windows UanOps adds the PATH in the registry to its own, so a test cannot hide or add a program without changing the settings of the computer'
+NOT_ON_WINDOWS = {'bare': _PATH, 'needs': _PATH}

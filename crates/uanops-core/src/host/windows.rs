@@ -84,11 +84,28 @@ impl Job {
     }
 }
 
+/// Held by everyone who is starting a program. Between its first step and its last, the program is paused, and stays that way
+/// for good when UanOps ends then.
+static STARTING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// The last thing UanOps does: lets what is being started get to its job, which ends it, and begins nothing new.
+pub fn finish_starts() {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // Closing must not hang because Windows takes its time with a program.
+    while std::time::Instant::now() < end {
+        if let Ok(all) = STARTING.try_write() {
+            return std::mem::forget(all);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// Without a console window, and in the job before it has done anything, so nothing it starts can be missed.
 pub fn spawn(cmd: &mut Command, job: &Job, flags: u32) -> std::io::Result<Child> {
     held(cmd, job, flags, false)
 }
 fn held(cmd: &mut Command, job: &Job, flags: u32, hold: bool) -> std::io::Result<Child> {
+    let _starting = STARTING.read().unwrap_or_else(|e| e.into_inner());
     let mut child = cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED | flags).spawn()?;
     let process = child.as_raw_handle() as HANDLE;
     let ready = || -> std::io::Result<()> {

@@ -21,6 +21,13 @@ mod ui;
 /// A `static`, because a `const` this size is copied into the program at every use.
 static AGENT: Option<&[u8]> = include!(concat!(env!("OUT_DIR"), "/agent.rs"));
 
+/// Ends the program with everything it started, except the servers.
+fn leave(code: i32) -> ! {
+    #[cfg(windows)]
+    uanops_core::host::finish_starts();
+    std::process::exit(code)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Not for what other programs start, which would end with that terminal.
@@ -53,23 +60,23 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("check") => std::process::exit(cli::main(cli::check, &args[1..])),
-        Some("tidy") => std::process::exit(cli::main(cli::tidy, &args[1..])),
-        Some("mcp") => std::process::exit(cli::main(cli::mcp, &args[1..])),
-        Some("projects") => std::process::exit(cli::main(cli::projects, &args[1..])),
-        Some("patches") => std::process::exit(cli::main(cli::patches, &args[1..])),
-        Some("tools") => std::process::exit(cli::main(cli::tools, &args[1..])),
-        Some("packages") => std::process::exit(cli::main(cli::packages_verb, &args[1..])),
-        Some("activity") => std::process::exit(cli::main(cli::activity, &args[1..])),
-        Some("notifications") => std::process::exit(cli::main(cli::notifications, &args[1..])),
-        Some("release") => std::process::exit(cli::main(cli::release, &args[1..])),
-        Some("settings") => std::process::exit(cli::main(cli::settings, &args[1..])),
-        Some("vercel") => std::process::exit(cli::main(cli::vercel, &args[1..])),
-        Some("schedule") => std::process::exit(cli::main(cli::schedule, &args[1..])),
-        Some("hosts") => std::process::exit(cli::main(cli::hosts, &args[1..])),
+        Some("check") => leave(cli::main(cli::check, &args[1..])),
+        Some("tidy") => leave(cli::main(cli::tidy, &args[1..])),
+        Some("mcp") => leave(cli::main(cli::mcp, &args[1..])),
+        Some("projects") => leave(cli::main(cli::projects, &args[1..])),
+        Some("patches") => leave(cli::main(cli::patches, &args[1..])),
+        Some("tools") => leave(cli::main(cli::tools, &args[1..])),
+        Some("packages") => leave(cli::main(cli::packages_verb, &args[1..])),
+        Some("activity") => leave(cli::main(cli::activity, &args[1..])),
+        Some("notifications") => leave(cli::main(cli::notifications, &args[1..])),
+        Some("release") => leave(cli::main(cli::release, &args[1..])),
+        Some("settings") => leave(cli::main(cli::settings, &args[1..])),
+        Some("vercel") => leave(cli::main(cli::vercel, &args[1..])),
+        Some("schedule") => leave(cli::main(cli::schedule, &args[1..])),
+        Some("hosts") => leave(cli::main(cli::hosts, &args[1..])),
         Some("help" | "--help" | "-h") => println!("{}", cli::USAGE),
         Some("version" | "--version" | "-V") => println!("{} {}", uanops_core::SLUG, uanops_core::VERSION),
-        Some("spike") => std::process::exit(spike::run(&args[1..])),
+        Some("spike") => leave(spike::run(&args[1..])),
         #[cfg(feature = "gui")]
         None | Some("gui") => gui::run(),
         // Rune flags (`--scene`, `--snap`, `--tree`) go straight to the window code.
@@ -80,4 +87,5 @@ fn main() {
             std::process::exit(2);
         }
     }
+    leave(0);
 }

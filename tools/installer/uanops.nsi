@@ -80,13 +80,21 @@ Function .onInit
 FunctionEnd
 
 ; Windows does not let go of a program that runs. A silent installation stops instead of waiting for an answer.
+; A virus scan can hold a new file for a moment too, so it only counts as open when it still is after 5 seconds.
 !macro closed un
 Function ${un}closed
   again:
+  StrCpy $1 0
+  look:
   ${If} ${FileExists} "$INSTDIR\uanops.exe"
     ClearErrors
     FileOpen $0 "$INSTDIR\uanops.exe" a
     ${If} ${Errors}
+      IntOp $1 $1 + 1
+      ${If} $1 < 20
+        Sleep 250
+        Goto look
+      ${EndIf}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "UanOps is open. Close it, then choose Retry. Your servers keep running.$\r$\n$\r$\nIf it is not open, a coding assistant may be using it, or a scheduled scan is at work." /SD IDCANCEL IDRETRY again
       SetErrorLevel 3
       Quit

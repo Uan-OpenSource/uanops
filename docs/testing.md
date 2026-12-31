@@ -1,6 +1,6 @@
 # How UanOps is tested
 
-Five layers, from fast to slow. Each finds what the one before cannot. The ideas fit any app built on Rune.
+Six layers, from fast to slow. Each finds what the one before cannot. The ideas fit any app built on Rune.
 
 | Layer | Finds | Command |
 |---|---|---|
@@ -8,7 +8,8 @@ Five layers, from fast to slow. Each finds what the one before cannot. The ideas
 | Unit tests | Wrong rules: parsing, versions, undo, secrets | `cargo test --locked --workspace` |
 | Pictures of sample screens | Layout faults | `cargo run -q -- --scene <name> --size 900x700 --snap out/<name>.png` |
 | Journeys on Linux | What breaks when a person uses the real window | `python3 tests/e2e/run.py` |
-| Journeys on Windows | What only the Windows program does, with projects in WSL | `python3 tests/e2e/run.py --windows` |
+| Journeys on Windows, projects in WSL | What the Windows program does with projects in WSL | `python3 tests/e2e/run.py --windows` |
+| Journeys on Windows, projects in Windows folders | What the Windows program does with projects in its own folders | `python3 tests/e2e/vm.py` |
 
 The core also has its unit tests run on Windows: `cargo xwin test -p uanops-core --target x86_64-pc-windows-msvc --no-run`, then the program it made is copied to a Windows folder and started.
 
@@ -18,7 +19,8 @@ The core also has its unit tests run on Windows: `cargo xwin test -p uanops-core
 - **A screen changed:** also its picture, wide and narrow, and someone looks at it. Then the journeys.
 - **Servers, updates, Git, deleting files:** the journeys of that area, then all of them.
 - **WSL or Windows:** the journeys with `--windows`.
-- **Before a release:** every journey three times in a row on both systems, from the same commit, then a round by hand with the finished package.
+- **Windows folders, processes or paths:** the journeys with `vm.py`.
+- **Before a release:** every journey three times in a row on Linux, with `--windows` and with `vm.py`, from the same commit, then a round by hand with the finished package.
 
 ## The packages for Linux
 
@@ -44,7 +46,7 @@ A debug build of a Rune app opens a test connection with `--inspect-socket <path
 | `snap` with `path` | A picture. Only below the folder the app was started in, or the one for temporary files |
 | `quit` with `confirm: true` | Close it as a person would |
 
-On Linux the window opens on a virtual screen (`Xvfb`), so nothing shows up and no graphics card is needed. On Windows it opens on the desktop.
+On Linux the window opens on a virtual screen (`Xvfb`), so nothing shows up and no graphics card is needed. On Windows it opens on the desktop. A window there that is not in front does not answer input that changes nothing to see; `ui.py` takes that as arrived.
 
 `tests/e2e/ui.py` holds all of this in about 400 lines without any packages. `App` is the part that knows nothing about UanOps.
 
@@ -59,7 +61,7 @@ On Linux the window opens on a virtual screen (`Xvfb`), so nothing shows up and 
 7. **Everything is cleaned up,** and the journey fails if a process or port is left. Only end programs the test started. On Windows each copy of the program has a name of its own, so the one the person uses is never hit.
 8. **Every journey also fails** on a panic, on something laid out past its edge, and on a list squeezed to no height. This costs nothing and has found many faults.
 9. **Test settings stay out of the release.** Check with `strings` that the finished program does not know them.
-10. **Side by side, but not too many:** 5 at a time on Linux, 2 or 3 on Windows.
+10. **Side by side, but not too many:** 5 at a time on Linux, 2 on Windows.
 
 ### What they found that the other layers did not
 
@@ -84,4 +86,5 @@ On Linux the window opens on a virtual screen (`Xvfb`), so nothing shows up and 
 
 - Whether it looks good and is easy to understand. Someone has to use it.
 - A clean computer, the Windows warning for unsigned programs, high scaling, several screens, and native Linux desktops. These are in the round by hand.
-- Projects in Windows folders, and WSL starting from cold.
+- WSL starting from cold.
+- A few journeys on Windows folders. [tests/e2e/README.md](../tests/e2e/README.md) says which and why.

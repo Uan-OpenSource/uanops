@@ -17,7 +17,7 @@ pub use load::Load;
 pub use local::LocalHost;
 pub use remote::AgentHost;
 #[cfg(windows)]
-pub use windows::{interrupt, join_terminal};
+pub use windows::{finish_starts, interrupt, join_terminal};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

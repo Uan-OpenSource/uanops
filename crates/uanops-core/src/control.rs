@@ -64,12 +64,13 @@ fn without_secrets(host: &dyn Host, p: &Project, e: String) -> String {
     }
 }
 
-/// Whether a server without its packages ended. A package manager can take some seconds to find out that they are missing.
+/// Whether a server without its packages ended. On a busy computer a package manager can take more than 10 seconds to find out
+/// that they are missing, and it would look like a crash.
 fn fell(host: &dyn Host, p: &Project, error: Option<&String>) -> bool {
     if let Some(e) = error {
         return e.contains("stopped straight away");
     }
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < end && !host.port_open(p.port).unwrap_or(true) {
         match host.services().ok().and_then(|all| all.into_iter().find(|s| s.id == p.id)) {
             Some(s) if s.alive => std::thread::sleep(Duration::from_millis(250)),

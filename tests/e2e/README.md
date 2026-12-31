@@ -9,6 +9,7 @@ python3 tests/e2e/run.py               # builds UanOps, then every journey, side
 python3 tests/e2e/run.py git crash     # only these
 python3 tests/e2e/run.py --times 3     # each three times, as before a release
 python3 tests/e2e/run.py --windows     # the Windows program with projects in WSL; windows open on your desktop
+python3 tests/e2e/vm.py                # the Windows program with projects in Windows folders, on another computer
 ```
 
 Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures and logs are in `out/e2e/<journey>/`.
@@ -59,14 +60,38 @@ Needs Linux with `Xvfb`, `node`, `npm`, `git` and Python 3.10 or newer. Pictures
 - Journeys with updates use `registry.py`, a small npm registry on this computer with invented packages. It can hold back a file, so that something can happen in the middle of an install. `UANOPS_REGISTRY_URL` points UanOps' own lookups at it.
 - Every journey also fails when something panics, a process or port is left, or Rune reports something laid out past its edge or a list without any height.
 
-## On Windows
+## On Windows, with projects in WSL
 
 `--windows` is run inside WSL, needs no `Xvfb`, and builds with `tools/build-windows.sh --debug`.
 
 - The program and its data are in a new folder among Windows' temporary files. Each journey has a copy with a name of its own, so ending it can never end the UanOps you use.
 - `pipe.ps1` hands the commands on to the window: from WSL a Windows pipe cannot be opened.
 - The helper in WSL gets the home folder of the journey (`UANOPS_WSL_HOME`, which only debug builds look at). It never meets your helper, servers or project list.
-- Projects in Windows folders are not covered, and neither is WSL starting from cold: that would end everything you run in it.
+- WSL starting from cold is not covered: that would end everything you run in it.
+
+## On Windows, with projects in Windows folders
+
+The journeys run on a Windows computer itself, for instance a virtual machine without WSL.
+
+```bash
+UANOPS_WINDOWS_VM='-i ~/.ssh/key me@address' python3 tests/e2e/vm.py [--no-build] [what run.py takes]
+```
+
+- `vm.py` builds the program here, sends it with the tests over SSH and starts `run.py` there as a scheduled task. Pictures and logs come back to `out/e2e-windows/`, which every run empties first.
+- Two journeys run at the same time there. On a virtual machine with 4 processors, three at a time made steps take 2 to 3 times as long as alone, and some ran into their limits.
+- That computer needs OpenSSH, Python, Node.js and Git. Someone has to be signed in: a window opened over SSH alone is never drawn.
+- Everything stays in the folder `uanops-e2e` of that person and in `uanops-e2e-*` folders among the temporary files. Nothing is installed. Only one run at a time.
+- `win.py` holds what only Windows needs: processes, the test pipe, links to folders, and `.exe` and `.cmd` files in front of stand-ins written for `sh`.
+- Windows finds its own `explorer.exe` and `rundll32.exe` before anything on the PATH. A journey that needs a stand-in for them gets a folder of its own with UanOps and the stand-ins in it.
+- The answer to typing or pressing comes with the next picture. A window that is not in front draws none when nothing changes to see, so such a time-out counts as arrived. Only for input, and only when the window says that it has nothing left to do.
+- `tests/installer.py` can be tried there too: set `UANOPS_WINDOWS_VM` for it.
+
+Left out there, by the runner, which prints the reason:
+
+| Journey | Why |
+|---|---|
+| `bare`, `needs` | UanOps adds the PATH in the registry to its own, so a test cannot hide or add a program without changing the settings of that computer |
+| `wsl` | It is about the helper in WSL, and only `--windows` has it |
 
 ## Writing one
 

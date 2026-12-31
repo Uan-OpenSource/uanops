@@ -1325,6 +1325,8 @@ fn apply(s: &mut State, m: Msg) {
                 Err(e) => s.notice = Some(format!("Could not check again: {e}")),
             }
         }
+        // Saved halfway by what this window is doing right now. What was there before stays on screen until it is done.
+        Msg::Past(id, all) if s.busy.contains_key(&id) && all.first().is_some_and(|l| l.stage == patches::Stage::Begun) => {}
         Msg::Past(id, all) => {
             // Kept while the update waits, also when a hook refused the commit.
             if s.open.id == id && !all.first().is_some_and(|l| [patches::Stage::Applied, patches::Stage::Interrupted].contains(&l.stage)) {
@@ -2771,6 +2773,25 @@ mod tests {
         assert_eq!((b.on, b.problem.as_deref(), b.cat), (false, Some("gone"), 1));
         assert_eq!((c.on, c.branch.as_str(), c.problem.is_none()), (false, "No git", true));
         assert!(fleet(&r, None).apps.iter().all(|a| a.checking));
+    }
+
+    #[test]
+    fn an_update_that_is_put_back_waits_until_that_is_done() {
+        let one = |stage| {
+            let all = r#"[{"at_ms":1,"stage":"STAGE","changes":[],"checks":[],"still":[],"notes":[],"fingerprint":""}]"#;
+            Msg::Past("a".into(), serde_json::from_str(&all.replace("STAGE", stage)).unwrap())
+        };
+        let mut s = State::default();
+        apply(&mut s, one("interrupted"));
+        s.busy.insert("a".into(), "Undoing");
+        apply(&mut s, one("begun"));
+        assert!(s.patching.waiting("a").is_some(), "it looks done, and its packages are only half back");
+        apply(&mut s, one("undone"));
+        assert!(s.patching.waiting("a").is_none());
+        // Another window or a command does it: that is no update of this one that waits.
+        s.busy.clear();
+        apply(&mut s, one("begun"));
+        assert_eq!(s.patching.past["a"][0].stage, patches::Stage::Begun);
     }
 
     #[test]

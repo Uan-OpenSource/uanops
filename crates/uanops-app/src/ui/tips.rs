@@ -442,6 +442,19 @@ mod tests {
         assert!(of("go-back").is_some_and(pc) && keys("Ctrl K", "⌘K") == "Ctrl K");
     }
 
+    /// A path of Windows has no place to break at, other than one of Linux.
+    #[test]
+    fn a_long_path_stays_beside_the_list() {
+        for path in [r"C:\Users\somebody\AppData\Local\Temporary\projects\tidepool", "/home/somebody/projects/with/a/long/way/to/it/tidepool"] {
+            let app = App { id: "a".into(), name: "a".into(), problem: Some(format!("{path} is not there")), ..App::default() };
+            let mut rt = rune::Runtime::new(State { source: Source::Live, apps: vec![app], cats: vec!["Projects".into()], page: 1, ..State::default() }, view, (1200.0, 680.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(path))), "it is shown");
+            let past: Vec<String> = rt.overflow_warnings().into_iter().map(|w| w.message).collect();
+            assert!(past.is_empty(), "{past:?}");
+        }
+    }
+
     /// The buttons of the real screens, as they are written in the source.
     #[test]
     fn what_can_be_pressed_shows_it() {

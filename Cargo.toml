@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/uanops-core", "crates/uanops-app"]
 
 [workspace.package]
-version = "0.1.42"
+version = "0.1.44"
 edition = "2024"
 authors = ["Uan Software"]
 license = "AGPL-3.0-only"

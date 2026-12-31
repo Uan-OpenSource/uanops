@@ -1,8 +1,14 @@
 """Drives the real UanOps window through Rune's test socket, on invented projects in a folder of its own."""
-import json, os, re, shutil, signal, socket, subprocess, time, urllib.request
+import json, os, re, shutil, signal, socket, stat, subprocess, time, urllib.request
 from pathlib import Path
 
 from registry import Registry
+
+# On Windows itself, with projects in its own folders. `--windows` from inside WSL is something else.
+HERE = os.name == 'nt'
+if HERE:
+    import win
+    win.lines_as_they_are()
 
 ROOT = Path(__file__).resolve().parents[2]
 SYSTEM = '/mnt/c/Windows/System32'
@@ -22,9 +28,60 @@ def free_port():
 def web(port, path='/'):
     """What a server says, or None when none answers."""
     try:
+        if HERE:
+            # Windows tries for 2 s before it says that nothing listens. What does listen here answers at once.
+            socket.create_connection(('127.0.0.1', port), timeout=.3).close()
         return urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=2).read().decode()
     except OSError:
         return None
+
+
+def alive(pid):
+    return win.alive(pid) if HERE else os.path.exists(f'/proc/{pid}')
+
+
+def kill(pid):
+    """At once, without asking it."""
+    try:
+        os.kill(pid, signal.SIGTERM if HERE else signal.SIGKILL)
+    except (ProcessLookupError, PermissionError) if HERE else ProcessLookupError:
+        pass
+
+
+def stand_in(path, code, exe=False):
+    """In place of a program, written for `sh`. Windows runs it through the `sh` that comes with Git: from a .cmd, as npm makes them, or from an .exe."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(code)
+    path.chmod(0o755)
+    if not HERE or not code.startswith('#!'):
+        return
+    if exe:
+        win.launcher(path)
+    else:
+        path.with_name(path.name + '.cmd').write_text(f'@"{shutil.which("node") if "env node" in code.split(chr(10))[0] else win.SH}" "%~dp0{path.name}" %*\n')
+
+
+def hold(file):
+    """Locks an open file until it is closed."""
+    if HERE:
+        import msvcrt
+        msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(file, fcntl.LOCK_EX)
+
+
+def link(at, to):
+    """A link to a folder, which any program follows."""
+    win.junction(at, to) if HERE else at.symlink_to(to)
+
+
+def remove(folder):
+    """Git keeps its objects read-only, and Windows does not delete such files."""
+    def again(do, path, _):
+        os.chmod(path, stat.S_IWRITE)
+        do(path)
+    shutil.rmtree(folder, onerror=again) if HERE else shutil.rmtree(folder)
 
 
 def windows_path(p):
@@ -50,32 +107,60 @@ class Run:
         # Its own home folder too: no Git settings, npm settings or data of the person who runs this.
         tools = {str(Path(p).parent) for p in map(shutil.which, ('node', 'npm', 'git')) if p}
         path = ':'.join([*sorted(tools), '/usr/local/bin', '/usr/bin', '/bin'])
+        if HERE:
+            path = os.pathsep.join([*sorted(tools), rf'{os.environ["SystemRoot"]}\System32', os.environ['SystemRoot'], rf'{os.environ["SystemRoot"]}\System32\WindowsPowerShell\v1.0'])
         self.env = {
             'HOME': str(self.home), 'PATH': path, 'LANG': 'C.UTF-8', 'SHELL': '/bin/bash', 'UANOPS_DATA_DIR': str(self.data),
             'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/nonexistent',  # No notifications on the desktop of whoever runs this.
             'UANOPS_RELEASES_URL': NOWHERE, 'npm_config_registry': NOWHERE, 'npm_config_update_notifier': 'false',
         }
+        if HERE:
+            keep = ('COREPACK_HOME', 'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'USERNAME', 'USERDOMAIN')
+            for n in ('Roaming', 'Local'):
+                (self.home / 'AppData' / n).mkdir(parents=True)
+            self.env |= {k: os.environ[k] for k in keep if k in os.environ} | {'USERPROFILE': str(self.home), 'APPDATA': str(self.home / 'AppData/Roaming'), 'LOCALAPPDATA': str(self.home / 'AppData/Local')}
+            del self.env['SHELL'], self.env['DBUS_SESSION_BUS_ADDRESS'], self.env['LANG']
         if distro:
             # The helper in the distro gets the home folder of the test, so it never meets the real one.
             self.env |= {'UANOPS_WSL_HOME': str(self.home), 'WSLENV': 'UANOPS_DATA_DIR/p:UANOPS_WSL_HOME:UANOPS_RELEASES_URL:UANOPS_REGISTRY_URL:npm_config_registry:npm_config_update_notifier:npm_config_fetch_retries'}
         (self.home / '.profile').write_text(f'export PATH="{path}"\n')
-        (self.home / '.gitconfig').write_text('[user]\n\tname = Test Person\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n')
+        (self.home / '.gitconfig').write_text('[user]\n\tname = Test Person\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n' + '[core]\n\tautocrlf = true\n' * HERE)
 
     # Outside the app.
 
     def sh(self, *argv, cwd=None, ok=True):
-        r = subprocess.run([str(a) for a in argv], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=60)
+        argv = [str(a) for a in argv]
+        if HERE:
+            # npm is a .cmd there, which is only found by its whole name.
+            argv[0] = shutil.which(argv[0], path=self.env['PATH']) or argv[0]
+        r = subprocess.run(argv, cwd=cwd, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, **({'creationflags': win.QUIET} if HERE else {}))
         if ok and r.returncode:
             raise Failed(f'{" ".join(map(str, argv))}: {r.stderr or r.stdout}')
         return r.stdout.strip()
+
+    def opens(self):
+        """In place of what opens a web page or a folder. What that is given last is written to the file this returns."""
+        shown = self.home / 'shown'
+        if HERE:
+            # Windows finds its own before anything on the PATH, but looks in the folder of the running program first.
+            # So this journey gets such a folder, with UanOps in it.
+            bin, names = self.folder / 'program', ('rundll32', 'explorer')
+            bin.mkdir()
+            os.link(self.binary, bin / 'uanops.exe')
+            self.binary = str(bin / 'uanops.exe')
+        else:
+            bin, names = self.home / 'bin', ('xdg-open', 'explorer.exe')
+            self.env['PATH'] = f'{bin}{os.pathsep}{self.env["PATH"]}'
+        for name in names:
+            stand_in(bin / name, f'#!/bin/sh\nfor last; do :; done\nprintf \'%s\\n\' "$last" > "{shown.as_posix()}"\n', exe=True)
+        return shown
 
     def slow_git(self):
         """While the returned file exists, Git does not answer, for 8 s at most: UanOps gives up after 10."""
         slow, bin = self.folder / 'slow', self.home / 'bin'
         bin.mkdir()
-        (bin / 'git').write_text(f'#!/bin/sh\nn=0\nwhile [ -e "{slow}" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n + 1)); done\nexec {shutil.which("git")} "$@"\n')
-        (bin / 'git').chmod(0o755)
-        self.env['PATH'] = f'{bin}:{self.env["PATH"]}'
+        stand_in(bin / 'git', f'#!/bin/sh\nn=0\nwhile [ -e "{slow.as_posix()}" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n + 1)); done\nexec "{Path(shutil.which("git")).as_posix()}" "$@"\n')
+        self.env['PATH'] = f'{bin}{os.pathsep}{self.env["PATH"]}'
         (self.home / '.profile').write_text(f'export PATH="{self.env["PATH"]}"\n')
         return slow
 
@@ -99,10 +184,17 @@ http.createServer((q, r) => {
 }).listen(port, '127.0.0.1', () => console.log('ready on', port))
 ''')
         if commit:
-            self.git(d, 'init', '-q')
-            self.git(d, 'add', '-A')
-            self.git(d, 'commit', '-qm', 'First')
+            self.first(d)
         return d, port
+
+    def first(self, d):
+        self.git(d, 'init', '-q')
+        self.git(d, 'add', '-A')
+        self.git(d, 'commit', '-qm', 'First')
+        if HERE:
+            # As a clone has them: Git for Windows ends lines as Windows does, unless it is told otherwise.
+            self.git(d, 'rm', '-rqf', '--cached', '.')
+            self.git(d, 'reset', '-q', '--hard')
 
     def npm(self):
         """The registry with invented packages, instead of none at all. For everything that is started from now on."""
@@ -122,9 +214,7 @@ http.createServer((q, r) => {
             (d / f'check/{kind}.js').write_text(f"require('fs').appendFileSync({json.dumps(str(self.folder / f'{name}.ran'))}, '{kind}\\n')\n{code}\n")
         (d / '.gitignore').write_text('node_modules\n')
         self.sh('npm', 'install', '--no-audit', '--no-fund', 'gull@1.0.0', 'kelp@1.0.0', cwd=d)
-        self.git(d, 'init', '-q')
-        self.git(d, 'add', '-A')
-        self.git(d, 'commit', '-qm', 'First')
+        self.first(d)
         self.add(d, port, '--trust')
         return d, port
 
@@ -136,8 +226,20 @@ http.createServer((q, r) => {
         self.uanops('projects', 'add', folder, '--port', port, *self.at, *more)
 
     def registry(self):
-        f = self.data / 'registry.json'
-        return json.loads(f.read_text())['projects'] if f.exists() else []
+        return (self.saved('registry') or {'projects': []})['projects']
+
+    def saved(self, what):
+        """A file of UanOps. Windows refuses to open one while it is being replaced."""
+        end = time.monotonic() + 2
+        while True:
+            try:
+                return json.loads((self.data / f'{what}.json').read_text())
+            except FileNotFoundError:
+                return None
+            except PermissionError:
+                if not HERE or time.monotonic() > end:
+                    raise
+                time.sleep(.02)
 
     # Checks.
 
@@ -163,7 +265,7 @@ http.createServer((q, r) => {
     # Beginning and end.
 
     def open(self):
-        if not self.screen and not self.distro:
+        if not self.screen and not self.distro and not HERE:
             self.show()
         self.app = App(self)
         return self.app
@@ -198,6 +300,12 @@ http.createServer((q, r) => {
 
     def left(self):
         """Processes that this journey started, directly or through UanOps."""
+        if HERE:
+            mine, found = f'{self.folder}\\'.lower(), {}
+            for pid in win.pids():
+                if pid != os.getpid() and (p := win.about(pid)) and ((p[0].rstrip('\\') + '\\').lower().startswith(mine) or f'UANOPS_DATA_DIR={self.data}' in p[2] or f'USERPROFILE={self.home}' in p[2]):
+                    found[pid] = p[1][:200]
+            return found
         mine, found = f'{self.folder}/'.encode(), {}  # not that of a journey whose name goes on
         for p in Path('/proc').glob('[0-9]*'):
             try:
@@ -225,10 +333,7 @@ http.createServer((q, r) => {
             time.sleep(.1)
         self.check('no process is left', not left, left)
         for pid in left:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill(pid)
         self.check('no port is left open', not [p for p in self.ports if web(p) is not None])
         text = ''.join(f.read_text(errors='replace') for f in sorted(self.out.glob('app-*.log')))
         self.check('nothing panicked', 'panicked at' not in text)
@@ -256,6 +361,8 @@ class App:
         App.count += 1
         if run.distro:
             return self.open_windows(size)
+        if HERE:
+            return self.open_here(size)
         sock = run.folder / f'{App.count}.sock'
         self.log = open(run.out / f'app-{App.count}.log', 'w')
         self.p = subprocess.Popen([run.binary, '--inspect-socket', str(sock)], env=run.env, cwd=run.folder, stdout=self.log, stderr=self.log)
@@ -289,6 +396,24 @@ class App:
             self.kill()
             raise Failed(f'UanOps did not open: {e} ' + Path(self.log.name).read_text(errors='replace')[-600:])
 
+    def open_here(self, size):
+        """On the desktop of whoever is signed in."""
+        run, name = self.run, rf'\\.\pipe\uanops-e2e-{os.getpid()}-{App.count}'
+        self.log = open(run.out / f'app-{App.count}.log', 'w')
+        self.p = subprocess.Popen([run.binary, '--inspect-socket', name], env=run.env, cwd=run.folder, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
+        end = time.monotonic() + 30
+        while True:
+            try:
+                self.c = self.f = win.Pipe(name, self.p)
+                break
+            except OSError:
+                if self.p.poll() is not None or time.monotonic() > end:
+                    self.p.kill()
+                    self.log.close()
+                    raise Failed('UanOps did not open: ' + Path(self.log.name).read_text(errors='replace')[-600:])
+                time.sleep(.05)
+        self.do('window.resize', width=size[0], height=size[1])
+
     def do(self, method, **params):
         self.n += 1
         self.f.write(json.dumps({'jsonrpc': '2.0', 'id': self.n, 'method': method, 'params': params}) + '\n')
@@ -300,6 +425,10 @@ class App:
             r = json.loads(line)
             if r.get('id') == self.n:
                 if 'error' in r:
+                    # The answer to input comes with the next picture. A window that is not in front draws none for what changes nothing
+                    # to see there, as when an empty field gets the focus or Ctrl A: the input arrived, and the window waits for nothing more.
+                    if HERE and method == 'input' and r['error'].get('code') == -32004 and (r['error'].get('data') or {}).get('idle') is True:
+                        return {}
                     raise Failed(f"{method} {params}: {r['error']}")
                 return r['result']
 
@@ -351,12 +480,17 @@ class App:
         self.run.until(f'shows "{text}"', lambda: self.shows(text), seconds)
 
     def tap(self, key, seconds=20):
-        end, was = time.monotonic() + seconds, None
+        end, was, since = time.monotonic() + seconds, None, 0
+        # Without a graphics card, as on a test VM, a picture can take longer than one look at it.
+        rest = .3 if HERE else 0
         while True:
             # Buttons slide to their place when a page opens. A press on the way there can hit the one beside it.
             # A grey button is there, but not to be pressed yet.
-            now = [e['rect'] for e in self.all() if e.get('key') == key and not e.get('disabled')]
-            if now and now == was:
+            # A window behind another draws few pictures, so one that slides can be at the same place at two looks: Rune says that it moves.
+            now = [e['rect'] for e in self.all() if e.get('key') == key and not e.get('disabled') and not e.get('moving')]
+            if now != was:
+                since = time.monotonic()
+            if now and now == was and time.monotonic() - since >= rest:
                 try:
                     return self.do('input', type='tap', key=key)
                 except Failed as e:

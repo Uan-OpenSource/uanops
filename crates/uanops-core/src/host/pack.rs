@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tar::{Archive, Builder, EntryType, Header};
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, System, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 /// Where the project is in the file, and what UanOps says about it.
 const PROJECT: &str = "project";
@@ -275,7 +275,8 @@ impl Out {
         if zip { Self::Zip(Box::new(ZipWriter::new(file))) } else { Self::Tar(Builder::new(GzEncoder::new(file, Compression::default()))) }
     }
     fn options(mode: u32) -> SimpleFileOptions {
-        SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).unix_permissions(mode)
+        // Left to itself, the library on Windows writes it as DOS would, and then reads other permissions than it was given.
+        SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).system(System::Unix).unix_permissions(mode)
     }
     fn folder(&mut self, name: &str, mode: u32, time: u64) -> std::io::Result<()> {
         match self {
@@ -920,6 +921,28 @@ fn free(dir: &Path) -> Option<u64> {
     let mut n = 0u64;
     // The path ends with a zero, and the two answers nobody needs may be left out.
     (unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut n, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(n)
+}
+
+/// Also run on Windows: `cargo xwin test`, see docs/testing.md.
+#[cfg(test)]
+mod on_every_system {
+    use super::*;
+
+    #[test]
+    fn both_kinds_of_file_are_made_and_come_back() {
+        let tmp = crate::store::TempDir::new();
+        let site = tmp.0.join("site");
+        std::fs::create_dir_all(site.join("src/empty")).unwrap();
+        std::fs::write(site.join("src/a.js"), "a\r\n").unwrap();
+        std::fs::write(site.join("package.json"), "{}\n").unwrap();
+        for name in ["site.tar.gz", "site.zip"] {
+            let (file, to) = (tmp.0.join(name), tmp.0.join(format!("{name}-back")));
+            make(&site, &[], &[("about.json".into(), "{}".into())], &file, &Cancel::default()).unwrap();
+            unpack(&file, &to, &Cancel::default()).unwrap();
+            assert_eq!(std::fs::read(to.join("src/a.js")).unwrap(), b"a\r\n", "{name}");
+            assert!(to.join("src/empty").is_dir() && to.join("package.json").is_file(), "{name}");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

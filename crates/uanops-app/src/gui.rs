@@ -666,6 +666,9 @@ pub fn run() {
     // The one build.rs puts into the exe. A window without its icon is no reason not to open.
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
+    // Rune ends the program itself when the window closes, so nothing after `run` would do.
+    #[cfg(windows)]
+    rune::fast_exit(uanops_core::host::finish_starts);
     #[cfg(target_os = "linux")]
     {
         if std::env::args().len() == 1 && uanops_core::desktop::here() && let Some(why) = uanops_core::desktop::trouble() {
